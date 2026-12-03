@@ -19,6 +19,8 @@
  *   ?module=finance&action=vendor_payments&company=N&from=…  vendor payments (posted|void)
  *   ?module=finance&action=expenses&company=N&from=…         expenses (posted|cancelled)
  *        each with offset/limit/total/ids like leases.
+ *   ?module=finance&action=vouchers&company=N&from=…[&to=…]   finance module vouchers (fin_vouchers) with lines,
+ *        where each came from (link) and the operational bill/payment it repeats, if any
  *   ?module=finance&action=bank_accounts&company=N
  *   ?module=finance&action=file&ref=<kind>:<id>[&company=N]
  *        streams one attachment's bytes (not JSON). Kinds: cheque_photo (cheque id),
@@ -747,6 +749,132 @@ if ($action === 'expenses') {
         ];
     }
     jarvis_api_send(['ok' => true, 'total' => count($ids), 'offset' => $offset, 'limit' => $limit, 'ids' => $ids, 'expenses' => $out]);
+}
+
+// ------------------------------------------------------------------------------------------
+// Finance module vouchers (fin_vouchers + fin_ledger_entries), on the 7-digit finance chart (fin_coa_accounts).
+// Read only. Each voucher says where it came from, so Ledgerly can skip what Parts 1-4 already book:
+//   link        lease (Lease Posting), pdc (a lease cheque into PDC), auto (fin_auto_entries: asset / allocation),
+//               supplier_invoice (fin_supplier_invoices), supplier_payment (fin_supplier_payments),
+//               transfer (an advance moved onto an invoice), or null (typed in by finance)
+//   operational the operational record that is the same thing: a re_vendor_invoices bill (same supplier and
+//               invoice number) or a re_vendor_payments payment (same supplier, date and amount), else null
+//   ?module=finance&action=vouchers&company=N&from=YYYY-MM-DD[&to=YYYY-MM-DD]&offset=0&limit=100
+if ($action === 'vouchers') {
+    [$company, $from, $offset, $limit] = fin_api_params(true);
+    if (!fin_api_has_table($conn, 'fin_vouchers') || !fin_api_has_table($conn, 'fin_ledger_entries')) {
+        jarvis_api_send(['ok' => true, 'total' => 0, 'offset' => $offset, 'limit' => $limit, 'ids' => [], 'vouchers' => []]);
+    }
+    $to = (string)($_GET['to'] ?? '9999-12-31');
+    $d = DateTime::createFromFormat('!Y-m-d', $to);
+    if (!$d || $d->format('Y-m-d') !== $to) {
+        jarvis_api_error('bad_request', 'to must be YYYY-MM-DD.', 400);
+    }
+    $where = "v.company_id = ? AND v.voucher_date >= ? AND v.voucher_date <= ?";
+    $ids = fin_api_ids($conn, "SELECT v.id FROM fin_vouchers v WHERE $where ORDER BY v.voucher_date, v.id", [$company, $from, $to]);
+    $st = $conn->prepare("SELECT v.* FROM fin_vouchers v WHERE $where ORDER BY v.voucher_date, v.id LIMIT $limit OFFSET $offset");
+    $st->execute([$company, $from, $to]);
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+    $idList = array_map(static fn($r) => (int)$r['id'], $rows);
+    $in = fin_api_in($idList);
+
+    // Lines on the finance chart, with the tenant or supplier a line belongs to.
+    $hasPartner = fin_api_has_column($conn, 'fin_ledger_entries', 'partner_type');
+    $partnerSql = '';
+    if ($hasPartner && is_file(fin_api_root() . '/includes/fin_partner_helper.php')) {
+        require_once fin_api_root() . '/includes/fin_partner_helper.php';
+        $partnerSql = ', e.partner_type, e.partner_id, ' . fin_partner_name_sql('e') . ' AS partner_name';
+    }
+    $lines = [];
+    $st = $conn->prepare("SELECT e.voucher_id, e.line_no, e.description, e.debit, e.credit, a.id AS account_id, a.code, a.name$partnerSql
+        FROM fin_ledger_entries e JOIN fin_coa_accounts a ON a.id = e.account_id AND a.company_id = e.company_id
+        WHERE e.company_id = ? AND e.voucher_id IN ($in) ORDER BY e.voucher_id, e.line_no, e.id");
+    $st->execute([$company]);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $l) {
+        $lines[(int)$l['voucher_id']][] = [
+            'line_no' => (int)$l['line_no'],
+            'account' => ['id' => (int)$l['account_id'], 'code' => (string)$l['code'], 'name' => (string)$l['name']],
+            'description' => fin_api_str($l['description']),
+            'debit' => fin_api_money0($l['debit']),
+            'credit' => fin_api_money0($l['credit']),
+            'partner' => !empty($l['partner_type']) ? ['type' => (string)$l['partner_type'], 'id' => (int)$l['partner_id'], 'name' => fin_api_str($l['partner_name'] ?? null)] : null,
+        ];
+    }
+
+    // Where each voucher came from.
+    $one = static function (string $sql, array $params) use ($conn): array {
+        $st = $conn->prepare($sql);
+        $st->execute($params);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    };
+    $pdc = $auto = $si = $sp = $transfer = [];
+    if (fin_api_has_table($conn, 'fin_pdc_entries')) {
+        foreach ($one("SELECT voucher_id, cheque_id, lease_id FROM fin_pdc_entries WHERE company_id = ? AND voucher_id IN ($in)", [$company]) as $r) {
+            $pdc[(int)$r['voucher_id']] = ['kind' => 'pdc', 'cheque_id' => (int)$r['cheque_id'], 'lease_id' => fin_api_int($r['lease_id'])];
+        }
+    }
+    if (fin_api_has_table($conn, 'fin_auto_entries')) {
+        foreach ($one("SELECT voucher_id, source_type, source_id, period FROM fin_auto_entries WHERE company_id = ? AND voucher_id IN ($in)", [$company]) as $r) {
+            $auto[(int)$r['voucher_id']] = ['kind' => 'auto', 'source_type' => (string)$r['source_type'], 'source_id' => (int)$r['source_id'], 'period' => fin_api_date($r['period'])];
+        }
+    }
+    if (fin_api_has_table($conn, 'fin_supplier_invoices')) {
+        foreach ($one("SELECT s.voucher_id, s.vendor_id, s.invoice_no, s.total_amount, TRIM(rv.vendor_name) AS vendor_name FROM fin_supplier_invoices s
+                LEFT JOIN re_vendors rv ON rv.id = s.vendor_id AND rv.company_id = s.company_id WHERE s.company_id = ? AND s.voucher_id IN ($in)", [$company]) as $r) {
+            $si[(int)$r['voucher_id']] = ['kind' => 'supplier_invoice', 'vendor_id' => (int)$r['vendor_id'], 'vendor' => fin_api_str($r['vendor_name']), 'invoice_no' => (string)$r['invoice_no']];
+        }
+    }
+    if (fin_api_has_table($conn, 'fin_supplier_payments')) {
+        foreach ($one("SELECT s.voucher_id, s.vendor_id, s.mode, s.amount, TRIM(rv.vendor_name) AS vendor_name FROM fin_supplier_payments s
+                LEFT JOIN re_vendors rv ON rv.id = s.vendor_id AND rv.company_id = s.company_id WHERE s.company_id = ? AND s.voucher_id IN ($in)", [$company]) as $r) {
+            $sp[(int)$r['voucher_id']] = ['kind' => 'supplier_payment', 'vendor_id' => (int)$r['vendor_id'], 'vendor' => fin_api_str($r['vendor_name']), 'mode' => (string)$r['mode']];
+        }
+    }
+    if (fin_api_has_table($conn, 'fin_payment_allocations')) {
+        foreach ($one("SELECT DISTINCT transfer_voucher_id FROM fin_payment_allocations WHERE company_id = ? AND transfer_voucher_id IN ($in)", [$company]) as $r) {
+            $transfer[(int)$r['transfer_voucher_id']] = ['kind' => 'transfer'];
+        }
+    }
+
+    $out = [];
+    foreach ($rows as $r) {
+        $id = (int)$r['id'];
+        $link = !empty($r['lease_id']) ? ['kind' => 'lease', 'lease_id' => (int)$r['lease_id']]
+            : ($pdc[$id] ?? $auto[$id] ?? $si[$id] ?? $sp[$id] ?? $transfer[$id] ?? null);
+        // The same bill or payment in the operational tables (Parts 3 and 4 book those).
+        $operational = null;
+        if (($link['kind'] ?? '') === 'supplier_invoice' && fin_api_has_table($conn, 're_vendor_invoices')) {
+            $m = $one("SELECT id, invoice_number FROM re_vendor_invoices WHERE company_id = ? AND vendor_id = ? AND TRIM(invoice_number) = TRIM(?) AND status <> 'draft' LIMIT 1",
+                [$company, $link['vendor_id'], $link['invoice_no']]);
+            if ($m) {
+                $operational = ['kind' => 'vendor_invoice', 'id' => (int)$m[0]['id'], 'number' => fin_api_str($m[0]['invoice_number'])];
+            }
+        }
+        if (($link['kind'] ?? '') === 'supplier_payment' && fin_api_has_table($conn, 're_vendor_payments')) {
+            $m = $one("SELECT id, reference_number FROM re_vendor_payments WHERE company_id = ? AND vendor_id = ? AND payment_date = ? AND ABS(amount - ?) < 0.005 AND status <> 'void' LIMIT 1",
+                [$company, $link['vendor_id'], $r['voucher_date'], $r['amount']]);
+            if ($m) {
+                $operational = ['kind' => 'vendor_payment', 'id' => (int)$m[0]['id'], 'number' => fin_api_str($m[0]['reference_number'])];
+            }
+        }
+        $out[] = [
+            'id' => $id,
+            'type' => (string)$r['type'],
+            'voucher_no' => (string)$r['voucher_no'],
+            'voucher_date' => fin_api_date($r['voucher_date']),
+            'party' => fin_api_str($r['party']),
+            'reference' => fin_api_str($r['reference']),
+            'narration' => fin_api_str($r['narration']),
+            'amount' => fin_api_money0($r['amount']),
+            'status' => (string)$r['status'],
+            'created_at' => fin_api_str($r['created_at'] ?? null),
+            'voided_at' => fin_api_str($r['voided_at'] ?? null),
+            'link' => $link,
+            'operational' => $operational,
+            'lines' => $lines[$id] ?? [],
+        ];
+    }
+    jarvis_api_send(['ok' => true, 'total' => count($ids), 'offset' => $offset, 'limit' => $limit, 'ids' => $ids, 'vouchers' => $out]);
 }
 
 if ($action === 'file') {
