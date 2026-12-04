@@ -1,8 +1,9 @@
 <?php
 /**
- * Camera log: every match the camera PC sent, with its photo, whether it
- * changed the day or not. Read from the daily CSV files the camera API writes
- * (uploads/attendance_camera/log/<date>.csv), kept HR_CAMERA_LOG_DAYS days.
+ * Camera log: the matches the camera PC sent, with their photos. Per person
+ * and day it keeps the best match, the check-in and the last check-out; the
+ * rest are removed as they come in. Read from the daily CSV files the camera
+ * API writes (uploads/attendance_camera/log/<date>.csv), kept HR_CAMERA_LOG_DAYS days.
  *
  * Filters: dates, time of day, employee, camera, and what the match did.
  * ?export=csv downloads what the filters show. Owner, Admin and HR see the
@@ -191,7 +192,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
 
 echo hr_ui_page_header(
     'Camera log',
-    'Every face the cameras matched, with its photo — also the ones that did not change the day. Kept ' . HR_CAMERA_LOG_DAYS . ' days.',
+    'For each person and day: the best match, the check-in and the last check-out, with their photos. Kept ' . HR_CAMERA_LOG_DAYS . ' days.',
     [
         ['label' => 'HR', 'href' => $hrBase . '/dashboard'],
         ['label' => 'Attendance', 'href' => $hrBase . '/attendance'],

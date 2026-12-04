@@ -84,6 +84,11 @@ function attendance_camera_send(array $body, int $code = 200): void
             : (!empty($body['changed']) ? ($log['what'] ?? 'Recorded') : 'No change (time already recorded)'));
         try {
             hr_camera_log_write($log, $result, $log['jpeg']);
+            // The log keeps three matches a day per person: the best, the check-in and the check-out.
+            if (($GLOBALS['conn'] ?? null) instanceof PDO) {
+                $logDay = (new DateTimeImmutable('@' . (int)$log['seen_at']))->setTimezone(new DateTimeZone('Asia/Dubai'))->format('Y-m-d');
+                hr_camera_log_trim($GLOBALS['conn'], $logDay, (int)$log['employee_id']);
+            }
         } catch (Throwable $e) {
             // The log never stops the attendance answer.
         }
@@ -397,7 +402,7 @@ if ($staffCheckedIn) {
     if ($jpeg !== null) {
         hr_camera_photo_save((int)$row['id'], 'out', $jpeg);
     }
-    hr_camera_photo_cleanup();
+    hr_camera_photo_cleanup($conn);
     $GLOBALS['att_cam_log']['what'] = 'Check-out updated (checked in on the staff app)';
     attendance_camera_send(['ok' => true, 'check_in' => $selfIn, 'check_out' => $time, 'changed' => true]);
 }
@@ -514,7 +519,7 @@ if ($rowId > 0) {
     if ($jpeg !== null) {
         hr_camera_photo_save($rowId, $arrival ? 'in' : 'out', $jpeg);
     }
-    hr_camera_photo_cleanup();
+    hr_camera_photo_cleanup($conn);
 }
 
 // Only the arrival goes in the audit log. The check-out moves on with every

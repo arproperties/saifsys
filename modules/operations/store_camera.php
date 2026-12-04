@@ -9,6 +9,9 @@
  *           name, IP address, verification code, RTSP port, stream path, in use; plus the
  *           report time and the hours it covers.
  *
+ * Cameras given the same Store name are one store: the Report tab then also offers the
+ * whole store (?camera=s:<store name>), put together from its cameras' reports.
+ *
  * The events come from the laptop program (tools/attendance_camera/store_camera.py),
  * which watches the cameras live. Owner and Admin only (camera pictures).
  * Tables: migrations/store_camera.sql.
@@ -93,6 +96,26 @@ if ($ready && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 ops_flash('Reem could not write the report: ' . $e->getMessage(), 'danger');
             }
             header('Location: ' . $self . '?camera=' . (int)$repCam['id'] . '&day=' . $repDay . '#sc-reem-report');
+            exit;
+        } elseif ($do === 'start_program') {
+            // "Start program": the starter on the laptop hears it within half a minute and opens store_camera.bat.
+            sc_start_ask($conn);
+            ops_flash(sc_starter_on($conn)
+                ? 'Asked the laptop to start the program. It starts within a minute.'
+                : 'Asked, but the laptop is not answering: it is off, asleep or offline, or the starter is not installed (run install_store_camera_starter.bat on it once).',
+                sc_starter_on($conn) ? 'success' : 'warning');
+            $backTab = ($_POST['back'] ?? '') === 'live' ? 'tab=live&' : '';
+            header('Location: ' . $self . '?' . $backTab . 'camera=' . (int)($_POST['camera_id'] ?? 0));
+            exit;
+        } elseif ($do === 'store_same') {
+            // The store's stock table: an item two cameras both see is counted once (or, unticked, added up again).
+            $sameStore = (string)($_POST['store'] ?? '');
+            if (!sc_stores_ready($conn) || !sc_store_cameras($conn, $sameStore)) {
+                throw new StoreCamError('That store is not there any more.');
+            }
+            sc_store_set_same($conn, $sameStore, (string)($_POST['item'] ?? ''), !empty($_POST['same']));
+            $sameDay = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($_POST['day'] ?? '')) ? (string)$_POST['day'] : date('Y-m-d');
+            header('Location: ' . $self . '?camera=' . rawurlencode('s:' . $sameStore) . '&day=' . $sameDay . '#sc-store-stock');
             exit;
         } elseif ($do === 'reference_live') {
             // The live picture on screen now becomes a kept picture and the reference.
@@ -192,7 +215,15 @@ if ($ready && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
 $tab = in_array($_GET['tab'] ?? '', ['live', 'cameras'], true) ? $_GET['tab'] : 'report';
 $cameras = $ready ? sc_cameras($conn) : [];
-$camId = (int)($_GET['camera'] ?? ($cameras[0]['id'] ?? 0));
+// ?camera=s:<store name> on the Report tab: the whole store, put together from its cameras' reports.
+$stores = $ready ? sc_stores($conn) : [];
+$storeView = '';
+$storeCams = [];
+if ($tab === 'report' && strpos((string)($_GET['camera'] ?? ''), 's:') === 0) {
+    $storeCams = sc_store_cameras($conn, substr((string)$_GET['camera'], 2));
+    $storeView = $storeCams ? sc_store_name($storeCams[0]) : '';
+}
+$camId = $storeView !== '' ? (int)$storeCams[0]['id'] : (int)($_GET['camera'] ?? ($cameras[0]['id'] ?? 0));
 $cam = null;
 foreach ($cameras as $c) {
     if ((int)$c['id'] === $camId) {
@@ -204,12 +235,36 @@ if ($cam && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) {
     $day = date('Y-m-d');
 }
 $report = ($cam && $tab === 'report') ? sc_report($conn, $cam, $day) : null;
+$storeRep = ($storeView !== '' && $cam) ? sc_store_report($conn, $storeView, $storeCams, $day) : null;
 $edit = null;
 foreach ($cameras as $c) {
     if ((int)$c['id'] === (int)($_GET['edit'] ?? 0)) {
         $edit = $c;
     }
 }
+
+// "Start program", shown where the page says the laptop program is not running.
+$scStartButton = function (string $back) use ($conn, $camId, $ready): string {
+    if (!$ready) {
+        return '';
+    }
+    ob_start();
+    $asked = sc_start_asked($conn);
+    $on = sc_starter_on($conn); ?>
+    <form method="post" class="d-inline-block ms-2 my-1">
+      <?php csrf_field(); ?>
+      <input type="hidden" name="do" value="start_program">
+      <input type="hidden" name="camera_id" value="<?= (int)$camId ?>">
+      <input type="hidden" name="back" value="<?= h($back) ?>">
+      <button class="btn btn-sm btn-success"<?= $asked && $on ? ' disabled' : '' ?>><i class="bi bi-play-fill"></i> <?= $asked && $on ? 'Starting…' : 'Start program' ?></button>
+    </form>
+    <?php if ($asked && $on): ?>
+      <span class="small text-muted">It starts within a minute. <a href="">Refresh</a></span>
+    <?php elseif (!$on): ?>
+      <span class="small text-muted">The laptop is not answering (off, asleep, offline, or the starter is not installed).</span>
+    <?php endif;
+    return (string)ob_get_clean();
+};
 
 $pageTitle = 'Store Camera';
 $pageStyles = '
@@ -245,9 +300,15 @@ require __DIR__ . '/includes/ops_layout_header.php';
       <div class="col-auto">
         <label class="form-label small mb-1">Camera</label>
         <select name="camera" class="form-select" onchange="this.form.submit()">
+          <?php if ($stores): ?><optgroup label="Whole store">
+            <?php foreach ($stores as $sName => $sCams): ?>
+              <option value="<?= h('s:' . $sName) ?>"<?= $storeView === $sName ? ' selected' : '' ?>><?= h($sName) ?> (<?= count($sCams) ?> cameras)</option>
+            <?php endforeach; ?>
+          </optgroup><optgroup label="One camera"><?php endif; ?>
           <?php foreach ($cameras as $c): ?>
-            <option value="<?= (int)$c['id'] ?>"<?= (int)$c['id'] === $camId ? ' selected' : '' ?>><?= h($c['name']) ?></option>
+            <option value="<?= (int)$c['id'] ?>"<?= $storeView === '' && (int)$c['id'] === $camId ? ' selected' : '' ?>><?= h($c['name']) ?></option>
           <?php endforeach; ?>
+          <?php if ($stores): ?></optgroup><?php endif; ?>
         </select>
       </div>
       <div class="col-auto">
@@ -255,14 +316,127 @@ require __DIR__ . '/includes/ops_layout_header.php';
         <input type="date" name="day" class="form-control" value="<?= h($day) ?>" max="<?= h(date('Y-m-d')) ?>" onchange="this.form.submit()">
       </div>
       <div class="col-auto">
-        <a class="btn btn-outline-secondary" href="<?= h($self . '?camera=' . $camId) ?>">Today</a>
+        <a class="btn btn-outline-secondary" href="<?= h($self . '?camera=' . ($storeView !== '' ? rawurlencode('s:' . $storeView) : $camId)) ?>">Today</a>
       </div>
     </form>
+
+    <?php if ($storeRep): /* ---------- the whole store ---------- */
+      $storeUrl = function (int $cid) use ($self, $day) { return $self . '?camera=' . $cid . '&day=' . $day; };
+      $storePic = function (array $c, string $name, ?string $orig) use ($opsBase, $day) {
+          $rep = $c['report'];
+          if ($rep && in_array($name, $rep['kept'] ?? [], true)) {
+              return $opsBase . '/store_camera_file.php?report=' . (int)$c['cam']['id'] . '&day=' . rawurlencode($day) . '&pic=' . $name;
+          }
+          return $orig !== null && $rep && empty($rep['pictures_deleted']) ? $opsBase . '/store_camera_file.php?' . $orig : null;
+      };
+      $storeByCam = [];
+      foreach ($storeRep['cams'] as $c) {
+          $storeByCam[(int)$c['cam']['id']] = $c;
+      }
+      $storeMissing = array_filter($storeRep['cams'], function ($c) { return !$c['report']; }); ?>
+    <div class="card mb-4" id="sc-store-report">
+      <div class="card-header">
+        <strong><?= h($storeView) ?></strong> · Whole store · <?= h(date('D d M Y', strtotime($day))) ?> · <?= count($storeCams) ?> cameras
+      </div>
+      <div class="card-body pb-2">
+        <div class="d-flex flex-wrap gap-2 mb-3">
+          <span class="badge rounded-pill text-bg-light border fs-6 fw-normal"><i class="bi bi-person-walking"></i> <?= (int)$storeRep['movements'] ?> movement<?= (int)$storeRep['movements'] === 1 ? '' : 's' ?></span>
+          <span class="badge rounded-pill fs-6 fw-normal <?= $storeRep['stock_handled'] ? 'text-bg-danger' : 'text-bg-light border' ?>"><i class="bi bi-box-seam"></i> Stock handled: <?= (int)$storeRep['stock_handled'] ?></span>
+        </div>
+        <?php foreach ($storeRep['cams'] as $c): ?>
+          <div class="mb-2">
+            <a class="fw-semibold text-decoration-none" href="<?= h($storeUrl((int)$c['cam']['id'])) ?>"><i class="bi bi-camera-video"></i> <?= h($c['cam']['name']) ?></a>
+            <span class="small text-muted"><?= h(substr($c['start'], 11, 5)) ?>–<?= h(substr($c['end'], 11, 5)) ?></span>
+            <div><?= $c['report'] ? h($c['report']['summary'])
+              : '<span class="text-muted">Its report is not written yet' . (strtotime($c['end']) > time() ? ' (the day is not over)' : '') . '. Its movements are shown below as the program saw them; its stock is not in the count.</span>' ?></div>
+          </div>
+        <?php endforeach; ?>
+        <div class="small text-muted">A movement two cameras saw at the same time is counted once.</div>
+      </div>
+
+      <?php if ($storeRep['stock']): ?>
+        <div class="px-3 pb-3" id="sc-store-stock">
+          <div class="fw-semibold mb-1"><i class="bi bi-box-seam"></i> Stock count for the store</div>
+          <div class="table-responsive">
+            <table class="table table-sm table-bordered sc-table mb-1">
+              <thead><tr><th>Item</th>
+                <?php foreach ($storeRep['cams'] as $c): if ($c['report']): ?><th class="text-end"><?= h($c['cam']['name']) ?></th><?php endif; endforeach; ?>
+                <th class="text-end">Start of day</th><th class="text-end">End of day</th><th class="text-end">Change</th><th>Seen by two cameras</th></tr></thead>
+              <tbody>
+                <?php foreach ($storeRep['stock'] as $sk): $chg = $sk['end'] - $sk['start']; ?>
+                  <tr>
+                    <td><?= h($sk['item']) ?></td>
+                    <?php foreach ($storeRep['cams'] as $c): if ($c['report']): $b = $sk['by'][(int)$c['cam']['id']] ?? null; ?>
+                      <td class="text-end small text-muted"><?= $b ? (int)$b['start'] . ' → ' . (int)$b['end'] : '–' ?></td>
+                    <?php endif; endforeach; ?>
+                    <td class="text-end"><?= (int)$sk['start'] ?></td>
+                    <td class="text-end"><?= (int)$sk['end'] ?></td>
+                    <td class="text-end fw-semibold <?= $chg < 0 ? 'text-danger' : ($chg > 0 ? 'text-success' : 'text-muted') ?>"><?= $chg > 0 ? '+' . $chg : ($chg < 0 ? (string)$chg : '–') ?></td>
+                    <td class="small">
+                      <?php if ($sk['shared']): ?>
+                        <form method="post" class="m-0">
+                          <?php csrf_field(); ?>
+                          <input type="hidden" name="do" value="store_same">
+                          <input type="hidden" name="store" value="<?= h($storeView) ?>">
+                          <input type="hidden" name="item" value="<?= h($sk['item']) ?>">
+                          <input type="hidden" name="day" value="<?= h($day) ?>">
+                          <label class="form-check m-0">
+                            <input type="checkbox" class="form-check-input" name="same" value="1"<?= $sk['same'] ? ' checked' : '' ?> onchange="this.form.submit()">
+                            <span class="form-check-label"><?= $sk['same'] ? 'Same items: counted once' : 'Same items? Tick to count once' ?></span>
+                          </label>
+                        </form>
+                      <?php else: ?><span class="text-muted">–</span><?php endif; ?>
+                    </td>
+                  </tr>
+                <?php endforeach; ?>
+              </tbody>
+            </table>
+          </div>
+          <div class="small text-muted">Each camera's count is added up. When two cameras see the same items, tick the item: it is then counted once, as the camera that sees the most of it.</div>
+        </div>
+      <?php endif; ?>
+
+      <div class="table-responsive">
+        <table class="table sc-table mb-0">
+          <thead><tr><th>Time</th><th>Camera</th><th>What happened</th><th>Stock</th><th>Snapshot</th></tr></thead>
+          <tbody>
+            <?php if (!$storeRep['timeline']): ?>
+              <tr><td colspan="5" class="text-center text-muted py-4">Nothing recorded for this day.</td></tr>
+            <?php endif; ?>
+            <?php foreach ($storeRep['timeline'] as $g): foreach ($g['lines'] as $li => $l):
+              $c = $storeByCam[$l['camera_id']];
+              $esrc = $l['event'] ? $storePic($c, 'e' . (int)$l['event'], 'id=' . (int)$l['event']) : null; ?>
+              <tr>
+                <?php if ($li === 0): ?><td class="sc-time" rowspan="<?= count($g['lines']) ?>"><?= h($g['from']) ?><?= $g['to'] ? '–' . h($g['to']) : '' ?>
+                  <?php if (count($g['lines']) > 1): ?><div class="small text-muted">seen by <?= count(array_unique(array_column($g['lines'], 'camera_id'))) ?> cameras</div><?php endif; ?></td><?php endif; ?>
+                <td class="small text-nowrap"><?= h($l['camera']) ?></td>
+                <td><?= h($l['what']) ?></td>
+                <td class="small<?= $l['stock'] !== '' && strpos($l['stock'], '→') !== false ? ' fw-semibold text-danger' : ' text-muted' ?>"><?= h($l['stock']) ?></td>
+                <td><?php if ($esrc): ?><a href="<?= h($esrc) ?>" target="_blank" rel="noopener"><img class="sc-thumb" src="<?= h($esrc) ?>" alt="Snapshot" loading="lazy"></a><?php endif; ?>
+                  <?php foreach ($l['more'] as $m): if ($u = $storePic($c, (string)$m['pic'], null)): ?>
+                    <a href="<?= h($u) ?>" target="_blank" rel="noopener" title="<?= h((string)$m['at']) ?>"><img src="<?= h($u) ?>" alt="Snapshot <?= h((string)$m['at']) ?>" loading="lazy" class="rounded border" style="width:64px;height:48px;object-fit:cover"></a>
+                  <?php endif; endforeach; ?></td>
+              </tr>
+            <?php endforeach; endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+      <div class="card-footer small text-muted">
+        Put together from each camera's own report<?= $storeMissing ? '. Open a camera above to write the report that is missing' : '' ?>.
+      </div>
+    </div>
+    <?php else: /* ---------- one camera ---------- */ ?>
+
+    <?php if (sc_store_name($cam) !== '' && isset($stores[sc_store_name($cam)])): ?>
+      <div class="small mb-2"><i class="bi bi-shop"></i> This camera is in <strong><?= h(sc_store_name($cam)) ?></strong>.
+        <a href="<?= h($self . '?camera=' . rawurlencode('s:' . sc_store_name($cam)) . '&day=' . $day) ?>">See the whole store</a></div>
+    <?php endif; ?>
 
     <?php if (!sc_program_running($cam) && $cam['active']): ?>
       <div class="alert alert-warning py-2">
         The laptop program is not watching this camera<?= $cam['last_seen_at'] ? ' (last seen ' . h(date('d M H:i', strtotime($cam['last_seen_at']))) . ')' : '' ?>.
-        Start <strong>store_camera.bat</strong> on the laptop, or nothing new comes in.
+        Nothing new comes in until it is started.
+        <?= $scStartButton('report') ?>
       </div>
     <?php endif; ?>
 
@@ -405,6 +579,7 @@ require __DIR__ . '/includes/ops_layout_header.php';
         <?php endif; ?>
       <?php endif; ?>
     </div>
+    <?php endif; /* whole store, or one camera */ ?>
   <?php endif; ?>
 
 <?php elseif ($tab === 'live'): ?>
@@ -475,6 +650,7 @@ require __DIR__ . '/includes/ops_layout_header.php';
             <span class="text-success"><i class="bi bi-circle-fill"></i> Program watching</span>
           <?php else: ?>
             <span class="text-danger"><i class="bi bi-exclamation-triangle"></i> Program not running</span><?= $now['seen'] ? ' · last seen ' . h(date('d M H:i', strtotime((string)$now['seen']))) : '' ?>
+            <?= $scStartButton('live') ?>
           <?php endif; ?>
         </div>
         <div>
@@ -724,11 +900,15 @@ require __DIR__ . '/includes/ops_layout_header.php';
     <div class="card mb-3">
       <div class="table-responsive">
         <table class="table align-middle mb-0">
-          <thead class="table-light"><tr><th>Room / name</th><th>IP address</th><th>Report at</th><th>Covers</th><th>Checks</th><th>Watching</th><th></th></tr></thead>
+          <thead class="table-light"><tr><th>Room / name</th><?= sc_stores_ready($conn) ? '<th>Store</th>' : '' ?><th>IP address</th><th>Report at</th><th>Covers</th><th>Checks</th><th>Watching</th><th></th></tr></thead>
           <tbody>
           <?php foreach ($cameras as $c): ?>
             <tr>
               <td><?= h($c['name']) ?><?= $c['active'] ? '' : ' <span class="badge text-bg-secondary">Not in use</span>' ?></td>
+              <?php if (sc_stores_ready($conn)): $sn = sc_store_name($c); ?>
+                <td><?php if ($sn === ''): ?><span class="text-muted">–</span><?php elseif (isset($stores[$sn])): ?>
+                  <a href="<?= h($self . '?camera=' . rawurlencode('s:' . $sn)) ?>"><?= h($sn) ?></a><?php else: ?><?= h($sn) ?><?php endif; ?></td>
+              <?php endif; ?>
               <td class="small text-muted"><?= h($c['ip_address']) ?>:<?= (int)$c['rtsp_port'] ?><?= h($c['stream_path']) ?></td>
               <td><?= h(date('g:i A', strtotime($c['report_time']))) ?></td>
               <td><?= (int)$c['hours_back'] ?> hours before</td>
@@ -764,6 +944,16 @@ require __DIR__ . '/includes/ops_layout_header.php';
           <label class="form-label">Room / name</label>
           <input type="text" name="name" class="form-control" maxlength="100" required placeholder="e.g. Store room" value="<?= h($edit['name'] ?? '') ?>">
         </div>
+        <?php if (sc_stores_ready($conn)): ?>
+        <div class="col-md-4">
+          <label class="form-label">Store <span class="text-muted">(optional)</span></label>
+          <input type="text" name="store" class="form-control" maxlength="100" list="sc-store-names" placeholder="e.g. Main store" value="<?= h($edit['store'] ?? '') ?>">
+          <datalist id="sc-store-names">
+            <?php foreach (array_unique(array_filter(array_map('sc_store_name', $cameras))) as $sn): ?><option value="<?= h($sn) ?>"></option><?php endforeach; ?>
+          </datalist>
+          <div class="form-text">Give the cameras of one store the same name: they then get one report for the whole store.</div>
+        </div>
+        <?php endif; ?>
         <div class="col-md-4">
           <label class="form-label">IP address or network name</label>
           <input type="text" name="ip_address" class="form-control" maxlength="64" required placeholder="e.g. 192.168.70.124 or C8c_BH5929142_EZVIZ.mshome.net" value="<?= h($edit['ip_address'] ?? '') ?>">

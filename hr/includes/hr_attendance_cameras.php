@@ -260,8 +260,12 @@ function hr_camera_photo_delete(int $attendanceId, string $which): bool
     return $attendanceId > 0 && is_file($path) && @unlink($path);
 }
 
-/** Remove photos older than HR_CAMERA_PHOTO_DAYS, at most once a day. */
-function hr_camera_photo_cleanup(): void
+/**
+ * Remove photos older than HR_CAMERA_PHOTO_DAYS, at most once a day. With $conn,
+ * the days still in the match log are also cut down to what is kept per person
+ * (hr_camera_log_trim): for days logged before that rule.
+ */
+function hr_camera_photo_cleanup(?PDO $conn = null): void
 {
     $dir = hr_camera_photo_dir();
     $marker = $dir . '/.last_cleanup';
@@ -285,15 +289,23 @@ function hr_camera_photo_cleanup(): void
             }
             @rmdir(hr_camera_log_dir() . '/' . $day);
             @unlink($csv);
+        } elseif ($conn !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) {
+            try {
+                hr_camera_log_trim($conn, $day);
+            } catch (Throwable $e) {
+                // A day that could not be cut down is tried again tomorrow.
+            }
         }
     }
 }
 
 /*
- * The camera match log (HR -> Attendance -> Camera log): every match the camera
- * PC sends, with its photo, whether it changed the day or not. One CSV per day
- * (log/2026-11-06.csv) and that day's photos beside it (log/2026-11-06/*.jpg),
- * inside the photo folder that refuses direct requests. No database table.
+ * The camera match log (HR -> Attendance -> Camera log): the matches the camera
+ * PC sends, with their photos. Per person and day only three are kept: the
+ * best match, and the matches that are the day's check-in and check-out
+ * (hr_camera_log_trim). One CSV per day (log/2026-11-06.csv) and that day's
+ * photos beside it (log/2026-11-06/*.jpg), inside the photo folder that
+ * refuses direct requests. No database table.
  */
 
 /** Days the match log is kept. */
@@ -584,6 +596,101 @@ function hr_camera_log_remove(string $day, string $photo): bool
         @unlink($path);
     }
     return $found;
+}
+
+/**
+ * Cut a day's log down to what HR needs. Per person: the best match (highest
+ * score, the earliest of equals), the match that is the day's check-in in
+ * attendance and the one that is its check-out. The other rows and their
+ * photos go. $employeeId: only that person's rows. Attendance is not touched.
+ * Returns how many matches were removed.
+ */
+function hr_camera_log_trim(PDO $conn, string $day, ?int $employeeId = null): int
+{
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) {
+        return 0;
+    }
+    $fh = @fopen(hr_camera_log_dir() . '/' . $day . '.csv', 'r+');
+    if (!$fh) {
+        return 0;
+    }
+    // The same lock the camera API writes under, so a match coming in now is not lost.
+    flock($fh, LOCK_EX);
+    $head = fgetcsv($fh);
+    $lines = [];  // every line as read
+    $people = []; // employee id => [line number => row]
+    while (($r = fgetcsv($fh)) !== false) {
+        $lines[] = $r;
+        if ($head && count($r) === count($head)) {
+            $row = array_combine($head, $r);
+            if ($employeeId === null || (int)$row['employee_id'] === $employeeId) {
+                $people[(int)$row['employee_id']][count($lines) - 1] = $row;
+            }
+        }
+    }
+
+    $drop = []; // line number => photo
+    $att = $conn->prepare('SELECT check_in, check_out FROM attendance WHERE employee_id = ? AND work_date = ?');
+    foreach ($people as $emp => $rows) {
+        if (count($rows) < 2) {
+            continue;
+        }
+        try {
+            $att->execute([$emp, $day]);
+            $a = $att->fetch(PDO::FETCH_ASSOC) ?: [];
+        } catch (PDOException $e) {
+            continue; // the day's times are not known: nothing of this person goes
+        }
+        $keep = [];
+        $best = null;
+        foreach ($rows as $i => $row) {
+            $score = $row['score'] !== '' ? (float)$row['score'] : -1.0;
+            if ($best === null || $score > $best[0] || ($score === $best[0] && strcmp($row['time'], $best[1]) < 0)) {
+                $best = [$score, $row['time'], $i];
+            }
+        }
+        $keep[$best[2]] = true;
+        // The check-in was set by the first sighting in its minute, the check-out by the last in its.
+        foreach (['check_in' => 1, 'check_out' => -1] as $col => $order) {
+            $t = !empty($a[$col]) ? substr((string)$a[$col], 0, 5) : null;
+            $pick = null;
+            foreach ($rows as $i => $row) {
+                if ($t !== null && hr_camera_log_counts($row) && substr($row['time'], 0, 5) === $t
+                    && ($pick === null || strcmp($row['time'], $rows[$pick]['time']) * $order < 0)) {
+                    $pick = $i;
+                }
+            }
+            if ($pick !== null) {
+                $keep[$pick] = true;
+            }
+        }
+        foreach ($rows as $i => $row) {
+            if (!isset($keep[$i])) {
+                $drop[$i] = (string)$row['photo'];
+            }
+        }
+    }
+
+    if ($drop) {
+        ftruncate($fh, 0);
+        rewind($fh);
+        fputcsv($fh, $head ?: HR_CAMERA_LOG_COLUMNS);
+        foreach ($lines as $i => $r) {
+            if (!isset($drop[$i])) {
+                fputcsv($fh, $r);
+            }
+        }
+        fflush($fh);
+    }
+    flock($fh, LOCK_UN);
+    fclose($fh);
+    foreach ($drop as $photo) {
+        $path = $photo !== '' ? hr_camera_log_photo_path($day, $photo) : null;
+        if ($path !== null && is_file($path)) {
+            @unlink($path);
+        }
+    }
+    return count($drop);
 }
 
 /** Every logged match from $from to $to (Y-m-d), each row keyed by the columns plus 'date'; newest first. */

@@ -111,6 +111,9 @@ function sc_save_camera(PDO $conn, ?int $id, array $in, int $userId): int {
     if (sc_checks_ready($conn) && isset($in['check_every_hours'])) {
         sc_save_check_settings($conn, $id, $in);
     }
+    if (sc_stores_ready($conn) && isset($in['store'])) {
+        sc_save_store($conn, $id, (string)$in['store']);
+    }
     return $id;
 }
 
@@ -1981,4 +1984,284 @@ function sc_program_seen(array $cam): ?string {
 
 function sc_program_running(array $cam): bool {
     return !empty($cam['last_seen_at']) && strtotime((string)$cam['last_seen_at']) > time() - 15 * 60;
+}
+
+// ---------- "Start program" on the page ----------
+//
+// A page cannot start a program on the laptop. A small starter runs there instead
+// (tools/attendance_camera/store_camera_starter.py, put in Windows' Startup by
+// install_store_camera_starter.bat): every 30 seconds it asks api/store_camera.php?action=starter
+// whether someone pressed "Start program", and then opens store_camera.bat. Both times are kept
+// in the settings table as unix times, so no migration is needed.
+
+const SC_STARTER_SECONDS = 150;    // the starter not heard for this long: it is not running (or the laptop is off)
+const SC_START_WAIT_SECONDS = 300; // a "Start program" not answered by then is given up
+
+function sc_setting(PDO $conn, string $key, ?string $set = null): ?string {
+    try {
+        if ($set !== null) {
+            $conn->prepare("INSERT INTO settings (`key`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)")->execute([$key, $set]);
+            return $set;
+        }
+        $st = $conn->prepare("SELECT `value` FROM settings WHERE `key` = ?");
+        $st->execute([$key]);
+        $v = $st->fetchColumn();
+        return $v === false ? null : (string)$v;
+    } catch (PDOException $e) {
+        return null; // no settings table: the button says the starter is not there
+    }
+}
+
+/** Is the starter on the laptop asking (so "Start program" will be heard)? */
+function sc_starter_on(PDO $conn): bool {
+    return (int)sc_setting($conn, 'store_camera.starter_seen') > time() - SC_STARTER_SECONDS;
+}
+
+/** Is a "Start program" still waiting for the starter? */
+function sc_start_asked(PDO $conn): bool {
+    return (int)sc_setting($conn, 'store_camera.start_asked') > time() - SC_START_WAIT_SECONDS;
+}
+
+/** "Start program" was pressed. */
+function sc_start_ask(PDO $conn): void {
+    sc_setting($conn, 'store_camera.start_asked', (string)time());
+}
+
+/** The starter asks: note that it is there; $done = it has just started the program (or found it running). Returns whether to start it. */
+function sc_starter_poll(PDO $conn, bool $done): bool {
+    sc_setting($conn, 'store_camera.starter_seen', (string)time());
+    if ($done) {
+        sc_setting($conn, 'store_camera.start_asked', '0');
+        return false;
+    }
+    return sc_start_asked($conn);
+}
+
+// ---------- several cameras in one store ----------
+//
+// Cameras given the same Store name (Camera settings) are one store. Each camera still has its own
+// report; the store's report is put together from them, at no extra cost:
+//   - a movement two cameras saw at the same time is one movement, and rings the bell once;
+//   - an item both cameras can see is ticked "same items" on the store's stock table and counted once.
+
+/** Movements of two cameras this close together (seconds) are the same movement. */
+const SC_STORE_SAME_SECONDS = 30;
+
+/** Is the store part of migrations/store_camera.sql run? */
+function sc_stores_ready(PDO $conn): bool {
+    static $ok = null;
+    if ($ok === null) {
+        try {
+            $conn->query('SELECT store FROM store_cameras LIMIT 1');
+            $conn->query('SELECT 1 FROM store_camera_same_items LIMIT 1');
+            $ok = true;
+        } catch (PDOException $e) {
+            $ok = false;
+        }
+    }
+    return $ok;
+}
+
+/** The camera's store name, or '' when it is on its own. */
+function sc_store_name(array $cam): string {
+    return trim((string)($cam['store'] ?? ''));
+}
+
+/** The stores with two or more cameras: [store name => [camera, ...]], names matched ignoring case. */
+function sc_stores(PDO $conn): array {
+    if (!sc_stores_ready($conn)) {
+        return [];
+    }
+    $by = $names = [];
+    foreach (sc_cameras($conn) as $c) {
+        $name = sc_store_name($c);
+        if ($name !== '') {
+            $key = mb_strtolower($name);
+            $names[$key] = $names[$key] ?? $name;
+            $by[$key][] = $c;
+        }
+    }
+    $out = [];
+    foreach ($by as $key => $cams) {
+        if (count($cams) > 1) {
+            $out[$names[$key]] = $cams;
+        }
+    }
+    return $out;
+}
+
+/** The cameras of one store, or [] when fewer than two carry that name. */
+function sc_store_cameras(PDO $conn, string $store): array {
+    foreach (sc_stores($conn) as $name => $cams) {
+        if (mb_strtolower($name) === mb_strtolower(trim($store))) {
+            return $cams;
+        }
+    }
+    return [];
+}
+
+/** Keep the Store name typed on the camera form (empty = on its own). */
+function sc_save_store(PDO $conn, int $cameraId, string $store): void {
+    $store = trim(preg_replace('/\s+/', ' ', $store));
+    if (mb_strlen($store) > 100) {
+        throw new StoreCamError('The store name is too long.');
+    }
+    // The name as it is already written on another camera, so "store 1" and "Store 1" stay one store.
+    foreach (sc_cameras($conn) as $c) {
+        if ((int)$c['id'] !== $cameraId && $store !== '' && mb_strtolower(sc_store_name($c)) === mb_strtolower($store)) {
+            $store = sc_store_name($c);
+            break;
+        }
+    }
+    $conn->prepare('UPDATE store_cameras SET store = ? WHERE id = ?')->execute([$store !== '' ? $store : null, $cameraId]);
+}
+
+/**
+ * Has another camera of the same store already rung the bell for this movement? True when one of
+ * them (with its movement alert on) saved an earlier event that overlaps this one, give or take
+ * SC_STORE_SAME_SECONDS. "Earlier" by id, so of two arriving together exactly one rings.
+ */
+function sc_store_movement_rang(PDO $conn, array $cam, int $eventId, string $from, string $to): bool {
+    $store = sc_stores_ready($conn) ? sc_store_name($cam) : '';
+    if ($store === '') {
+        return false;
+    }
+    $st = $conn->prepare('SELECT 1 FROM store_camera_events e JOIN store_cameras c ON c.id = e.camera_id
+        WHERE c.id <> ? AND LOWER(c.store) = LOWER(?) AND c.alert_movement = 1 AND e.id < ?
+          AND e.started_at <= ? + INTERVAL ' . SC_STORE_SAME_SECONDS . ' SECOND AND e.ended_at >= ? - INTERVAL ' . SC_STORE_SAME_SECONDS . ' SECOND LIMIT 1');
+    $st->execute([(int)$cam['id'], $store, $eventId, $to, $from]);
+    return (bool)$st->fetchColumn();
+}
+
+/** The items of a store that two cameras both see (counted once): lower-case names. */
+function sc_store_same_items(PDO $conn, string $store): array {
+    $st = $conn->prepare('SELECT LOWER(item) FROM store_camera_same_items WHERE LOWER(store) = LOWER(?)');
+    $st->execute([$store]);
+    return $st->fetchAll(PDO::FETCH_COLUMN) ?: [];
+}
+
+/** Tick or untick "same items on these cameras" for one item of a store. */
+function sc_store_set_same(PDO $conn, string $store, string $item, bool $same): void {
+    $store = trim($store);
+    $item = mb_substr(trim($item), 0, 80);
+    if ($store === '' || $item === '') {
+        throw new StoreCamError('Pick the item.');
+    }
+    $conn->prepare('DELETE FROM store_camera_same_items WHERE LOWER(store) = LOWER(?) AND LOWER(item) = LOWER(?)')->execute([$store, $item]);
+    if ($same) {
+        $conn->prepare('INSERT INTO store_camera_same_items (store, item) VALUES (?, ?)')->execute([mb_substr($store, 0, 100), $item]);
+    }
+}
+
+/**
+ * Lines of several cameras put on one time line: lines of different cameras that overlap, give or
+ * take SC_STORE_SAME_SECONDS, become one group (the same movement seen twice). Two lines of the
+ * same camera never join by themselves.
+ * $lines: [['from' => unix, 'to' => unix, 'camera_id' => int, ...], ...]. Returns [['from', 'to', 'lines' => [...]], ...], oldest first.
+ */
+function sc_store_merge(array $lines): array {
+    usort($lines, function ($a, $b) { return [$a['from'], $a['camera_id']] <=> [$b['from'], $b['camera_id']]; });
+    $groups = [];
+    foreach ($lines as $l) {
+        $g = count($groups) - 1;
+        $other = $g >= 0 && array_filter($groups[$g]['lines'], function ($x) use ($l) { return $x['camera_id'] !== $l['camera_id']; });
+        if ($other && $l['from'] <= $groups[$g]['to'] + SC_STORE_SAME_SECONDS) {
+            $groups[$g]['lines'][] = $l;
+            $groups[$g]['to'] = max($groups[$g]['to'], $l['to']);
+        } else {
+            $groups[] = ['from' => $l['from'], 'to' => $l['to'], 'lines' => [$l]];
+        }
+    }
+    return $groups;
+}
+
+/** "08:15" or "08:15-08:20" in a report row, as [from, to] unix times inside the report hours; null when there is no time in it. */
+function sc_store_row_times(string $text, string $start, string $end): ?array {
+    if (!preg_match_all('/\b([01]?\d|2[0-3]):([0-5]\d)\b/', $text, $m, PREG_SET_ORDER)) {
+        return null;
+    }
+    $at = function (array $hm) use ($start, $end) {
+        // The report hours can cross midnight: the day on which this time falls inside them.
+        foreach ([substr($start, 0, 10), substr($end, 0, 10)] as $d) {
+            $t = strtotime($d . ' ' . sprintf('%02d:%02d:00', (int)$hm[1], (int)$hm[2]));
+            if ($t >= strtotime($start) - 60 && $t <= strtotime($end) + 60) {
+                return $t;
+            }
+        }
+        return strtotime(substr($end, 0, 10) . ' ' . sprintf('%02d:%02d:00', (int)$hm[1], (int)$hm[2]));
+    };
+    $from = $at($m[0]);
+    $to = isset($m[1]) ? max($from, $at($m[1])) : $from;
+    return [$from, $to];
+}
+
+/**
+ * A store's day, from its cameras' own reports:
+ *   'cams'      => [['cam', 'report' => Reem's report or null, 'start', 'end'], ...]
+ *   'movements' => how many movements, one seen by two cameras counted once
+ *   'stock'     => [['item', 'by' => [camera id => ['start', 'end']], 'same' => bool, 'start', 'end'], ...]
+ *   'timeline'  => [['from' => 'H:i', 'to' => 'H:i'|null, 'lines' => [['camera_id', 'camera', 'what', 'stock', 'event', 'more']]], ...]
+ * A camera whose report is not written yet shows its movements as the program described them.
+ */
+function sc_store_report(PDO $conn, string $store, array $cams, string $day): array {
+    $same = sc_store_same_items($conn, $store);
+    $out = ['cams' => [], 'movements' => 0, 'stock' => [], 'timeline' => [], 'stock_handled' => 0];
+    $moves = $lines = $stock = [];
+    $evTimes = $conn->prepare('SELECT id, started_at, ended_at, description FROM store_camera_events WHERE camera_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at, id');
+    foreach ($cams as $cam) {
+        $id = (int)$cam['id'];
+        [$start, $end] = sc_window($cam, $day);
+        $rep = sc_reem_report_get($id, $day);
+        $out['cams'][] = ['cam' => $cam, 'report' => $rep, 'start' => $start, 'end' => $end];
+        $evTimes->execute([$id, $start, $end]);
+        $events = [];
+        foreach ($evTimes->fetchAll(PDO::FETCH_ASSOC) ?: [] as $e) {
+            $events[(int)$e['id']] = $e;
+            $moves[] = ['from' => strtotime((string)$e['started_at']), 'to' => strtotime((string)$e['ended_at']), 'camera_id' => $id];
+        }
+        if ($rep) {
+            $out['stock_handled'] += (int)($rep['stock_handled'] ?? 0);
+            foreach (($rep['rows'] ?? []) as $r) {
+                $ev = !empty($r['event']) ? ($events[(int)$r['event']] ?? null) : null;
+                $t = $ev ? [strtotime((string)$ev['started_at']), strtotime((string)$ev['ended_at'])] : sc_store_row_times((string)($r['time'] ?? ''), $start, $end);
+                $lines[] = ['from' => $t[0] ?? PHP_INT_MAX, 'to' => $t[1] ?? PHP_INT_MAX, 'timed' => $t !== null, 'time' => (string)($r['time'] ?? ''), 'camera_id' => $id,
+                    'camera' => (string)$cam['name'], 'what' => (string)$r['what'], 'stock' => (string)($r['stock'] ?? ''), 'event' => !empty($r['event']) ? (int)$r['event'] : null,
+                    'more' => $r['more'] ?? []];
+            }
+            foreach (($rep['stock'] ?? []) as $s) {
+                $key = mb_strtolower((string)$s['item']);
+                $stock[$key]['item'] = $stock[$key]['item'] ?? (string)$s['item'];
+                $stock[$key]['by'][$id] = ['start' => (int)$s['start'], 'end' => (int)$s['end']];
+            }
+        } else {
+            foreach ($events as $e) {
+                $lines[] = ['from' => strtotime((string)$e['started_at']), 'to' => strtotime((string)$e['ended_at']), 'timed' => true, 'time' => '', 'camera_id' => $id,
+                    'camera' => (string)$cam['name'], 'what' => sc_event_text((string)$e['description']), 'stock' => '', 'event' => null, 'more' => []];
+            }
+        }
+    }
+    $out['movements'] = count(sc_store_merge($moves));
+
+    foreach ($stock as $key => $s) {
+        $isSame = in_array($key, $same, true);
+        $starts = array_column($s['by'], 'start');
+        $ends = array_column($s['by'], 'end');
+        // Seen by two cameras and ticked "same items": counted once, as the camera that sees the most of it.
+        $out['stock'][] = ['item' => $s['item'], 'by' => $s['by'], 'same' => $isSame, 'shared' => count($s['by']) > 1,
+            'start' => $isSame ? max($starts) : array_sum($starts), 'end' => $isSame ? max($ends) : array_sum($ends)];
+    }
+
+    $timed = array_values(array_filter($lines, function ($l) { return $l['timed']; }));
+    foreach (sc_store_merge($timed) as $g) {
+        $from = date('H:i', $g['from']);
+        $to = date('H:i', $g['to']);
+        $out['timeline'][] = ['from' => $from, 'to' => $to !== $from ? $to : null, 'lines' => $g['lines']];
+    }
+    // Rows Reem gave no time: after the others, each on its own.
+    foreach ($lines as $l) {
+        if (!$l['timed']) {
+            $out['timeline'][] = ['from' => $l['time'], 'to' => null, 'lines' => [$l]];
+        }
+    }
+    return $out;
 }

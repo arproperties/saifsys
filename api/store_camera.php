@@ -6,6 +6,9 @@
  *   GET  ?action=cameras  -> {"ok": true, "cameras": [{"id": 1, "name": "Store", "rtsp_url": "rtsp://..."}]}
  *        The cameras switched on. Asking also marks them as watched (Operations -> Store Camera
  *        shows when the program last asked), so the program asks every few minutes.
+ *   GET  ?action=starter[&done=1]  -> {"ok": true, "start": false}
+ *        asked by the starter on the laptop (store_camera_starter.py): true once after someone
+ *        pressed "Start program" on the page; done=1 says it has started the program.
  *   POST ?action=event    multipart: camera_id, started_at, ended_at ('Y-m-d H:i:s', the camera's
  *        local time), description (one line), snapshot (JPEG, optional)  -> {"ok": true, "id": 7}
  *   GET  ?action=live     -> {"ok": true, "want": [1], "count": [{"id": 5, "camera_id": 1}]}
@@ -42,6 +45,12 @@ if (!sc_ready($conn)) {
 
 $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 $action = (string)($_GET['action'] ?? '');
+
+// The starter on the laptop (store_camera_starter.py), every 30 seconds: should the program be started?
+// &done=1 when it has just started it. -> {"ok": true, "start": true|false}
+if ($method === 'GET' && $action === 'starter') {
+    store_camera_send(['ok' => true, 'start' => sc_starter_poll($conn, !empty($_GET['done']))]);
+}
 
 if ($method === 'GET' && $action === 'cameras') {
     $cams = sc_cameras($conn, true);
@@ -133,8 +142,11 @@ if ($method === 'POST' && $action === 'event') {
     $st->execute([(int)$cam['id'], $from, $to, $what, $rel]);
     $eventId = (int)$conn->lastInsertId();
     // The bell gets one short line; the full description is kept with the movement (and goes into the report).
-    sc_alert($conn, $cam, 'movement', $cam['name'] . ': movement at ' . substr($from, 11, 5), $short ?? sc_short_text($what),
-        'store_camera.php?camera=' . (int)$cam['id'] . '&day=' . substr($from, 0, 10));
+    // A movement another camera of the same store already rang for does not ring again.
+    if (!sc_store_movement_rang($conn, $cam, $eventId, $from, $to)) {
+        sc_alert($conn, $cam, 'movement', $cam['name'] . ': movement at ' . substr($from, 11, 5), $short ?? sc_short_text($what),
+            'store_camera.php?camera=' . (int)$cam['id'] . '&day=' . substr($from, 0, 10));
+    }
     store_camera_send(['ok' => true, 'id' => $eventId]);
 }
 

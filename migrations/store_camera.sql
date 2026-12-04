@@ -135,3 +135,15 @@ ALTER TABLE store_cameras ADD COLUMN IF NOT EXISTS reference_points TEXT NULL AF
 -- "item": "Jerry can", "count": 12, "pct": 41.0, "changed": true, "now": 9}]}. "now" is filled only when
 -- someone presses "Ask how many" on a pin: Reem counts that pin's cut-out with its smallest model.
 ALTER TABLE store_camera_counts ADD COLUMN IF NOT EXISTS diff TEXT NULL AFTER items;
+
+-- Several cameras in one store: cameras given the same Store name (Camera settings) are one store.
+-- The store's report is put together from its cameras' reports; a movement two of them saw at the same
+-- time is one movement and rings the bell once.
+ALTER TABLE store_cameras ADD COLUMN IF NOT EXISTS store VARCHAR(100) NULL AFTER name;
+
+-- An item two cameras of a store both see (ticked "same items" on the store's stock table): counted once.
+CREATE TABLE IF NOT EXISTS store_camera_same_items (
+  store VARCHAR(100) NOT NULL,
+  item VARCHAR(80) NOT NULL,
+  PRIMARY KEY (store, item)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
