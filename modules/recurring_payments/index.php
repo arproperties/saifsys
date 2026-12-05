@@ -22,7 +22,7 @@ $rpayBase = get_application_web_root() . '/modules/recurring_payments';
 
 // Only what Reem needs to hear; Reem decides what a wrong value means.
 $filters = [];
-foreach (['month', 'building', 'head', 'unit', 'status', 'grp', 'auto'] as $k) { // grp, auto: saifsys's own, never sent to Reem
+foreach (['month', 'building', 'head', 'unit', 'status', 'grp'] as $k) { // grp: a saifsys group, never sent to Reem
     if (is_string($_GET[$k] ?? null) && $_GET[$k] !== '') {
         $filters[$k] = $_GET[$k];
     }
@@ -179,7 +179,7 @@ if ($grpPick !== '' && $grpPick !== 'none' && ctype_digit($grpPick)) {
     exit;
 }
 $reemFilters = $filters;
-unset($reemFilters['grp'], $reemFilters['status'], $reemFilters['auto']);
+unset($reemFilters['grp'], $reemFilters['status']);
 try {
     $data = rpay_reem($code, 'GET', $reemFilters ? '?' . http_build_query($reemFilters) : '');
 } catch (BinvError $e) {
@@ -277,12 +277,8 @@ if ($grpPick !== '') {
         return $grpPick === 'none' ? $groupOf($d) === 0 : $groupOf($d) === (int)$grpPick;
     }));
 }
-// The payments Reem created by itself carry a small "Auto" mark; "Auto" in the filters lists only those.
+// The payments Reem created by itself carry a small "Auto" mark.
 $autoIds = rpay_auto_due_ids($code, (string)($data['month'] ?? date('Y-m')));
-$autoOnly = ($filters['auto'] ?? '') === '1';
-if ($autoOnly) {
-    $rows = array_values(array_filter($rows, function ($d) use ($autoIds) { return isset($autoIds[(int)($d['id'] ?? 0)]); }));
-}
 $pend = array_values(array_filter($rows, function ($d) { return ($d['status'] ?? '') !== 'paid'; }));
 $paidL = array_values(array_filter($rows, function ($d) { return ($d['status'] ?? '') === 'paid'; }));
 $data['totals'] = [
@@ -389,12 +385,7 @@ require __DIR__ . '/includes/rpay_layout_header.php';
         </select>
       </div>
       <div class="col-6 col-md d-flex gap-2">
-        <button class="btn btn-light border flex-fill"><i class="bi bi-funnel"></i> Show</button>
-        <?php if ($autoOnly): ?><input type="hidden" name="auto" value="1"><?php endif; ?>
-        <?php $autoQ = $filters; unset($autoQ['auto']); if (!$autoOnly) { $autoQ['auto'] = '1'; } ?>
-        <a class="btn btn-light border<?= $autoOnly ? ' border-primary text-primary' : '' ?>" href="<?= h($rpayBase . '/index.php' . ($autoQ ? '?' . http_build_query($autoQ) : '')) ?>"
-           title="<?= $autoOnly ? 'Showing only the payments created automatically. Click to show all.' : 'Show only the payments created automatically (' . count($autoIds) . ' this month)' ?>">Auto</a>
-        <div class="btn-group flex-fill" role="group">
+        <button class="btn btn-light border flex-fill"><i class="bi bi-funnel"></i> Show</button>        <div class="btn-group flex-fill" role="group">
           <?php if ($groupCards): ?>
             <button type="button" class="btn btn-light border<?= $grpPick !== '' ? ' border-primary' : '' ?>" data-bs-toggle="collapse" data-bs-target="#rpGroups" aria-expanded="<?= $openGroups ? 'true' : 'false' ?>">
               <i class="bi bi-grid-3x3-gap"></i> Groups<?php if ($dueTotal): ?> <span class="rp-bell ms-1" title="<?= $dueTotal ?> due and not paid"><i class="bi bi-bell-fill"></i> <?= $dueTotal ?></span><?php endif; ?>
