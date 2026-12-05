@@ -423,6 +423,7 @@ function ars_payment_plan_list_context(PDO $conn, int $companyId, array $booking
                 WHERE company_id = ? AND booking_id IN ($in)
                   AND document_type IN ('original_invoice', 'adjustment_invoice', 'credit_note')
                   AND status NOT IN ('draft', 'voided', 'reversed')
+                  AND COALESCE(idempotency_key, '') NOT LIKE 'extfix:%'
             ");
             $st->execute($args);
             $totals = [];
