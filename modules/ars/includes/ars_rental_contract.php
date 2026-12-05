@@ -9,6 +9,7 @@
  */
 
 require_once dirname(__DIR__, 2) . '/realestate/includes/bed_space_contract_helper.php';
+require_once __DIR__ . '/ars_contract_clauses.php';
 
 const ARC_TEMPLATE_FILE = __DIR__ . '/../templates/ars_rental_contract.html';
 const ARC_LETTERHEAD_IMAGE = 'modules/ars/assets/ars_rental_letterhead.png';
@@ -95,6 +96,19 @@ if (!function_exists('arc_ensure_tables')) {
             $conn->exec("ALTER TABLE `ars_rental_contracts` ADD COLUMN `hide_lease_id` VARCHAR(1) DEFAULT NULL AFTER `lease_no`");
         }
         $done = true;
+        acl_ensure_tables($conn); // the clauses (ars_contract_clauses.php)
+    }
+
+    /**
+     * The contract as HTML, fields filled: its own clauses (or the standard ones). $clausesOf: the contract whose clauses
+     * to use (null = the standard ones, for a contract not saved yet). $mark: a yellow bar on changed clauses (draft preview).
+     */
+    function arc_contract_html(PDO $conn, int $companyId, array $data, ?array $clausesOf, bool $mark): string
+    {
+        arc_ensure_tables($conn);
+        $html = acl_template_with_clauses(arc_template_html(), acl_contract_clauses($conn, $companyId, $clausesOf),
+            acl_standard_by_key($conn, $companyId), $mark);
+        return arc_fill($html, $data);
     }
 
     /**
@@ -298,12 +312,34 @@ if (!function_exists('arc_ensure_tables')) {
             throw new RuntimeException('Enter the tenant before confirming.');
         }
         $letterhead = arc_letterhead($conn, $companyId, (int)$c['letterhead_id'] ?: null);
-        $pdfPath = arc_generate_pdf(arc_fill(arc_template_html(), $c), $letterhead, $id);
+        // The contract keeps the clauses it is confirmed with, whatever the standard wording becomes later.
+        acl_freeze($conn, $companyId, $c);
+        $c = arc_contract($conn, $companyId, $id);
+        $pdfPath = arc_generate_pdf(arc_contract_html($conn, $companyId, $c, $c, false), $letterhead, $id);
         $conn->prepare("
             UPDATE ars_rental_contracts
             SET contract_path = ?, generated_at = NOW(), status = 'final', confirmed_at = NOW(), confirmed_by = ?
             WHERE id = ? AND company_id = ? AND status = 'draft'
         ")->execute([$pdfPath, $userId, $id, $companyId]);
+    }
+
+    /**
+     * "Copy to new draft": a new draft with the same details, letterhead, booking and clauses as a final or cancelled
+     * contract, dated today, to change and confirm again. The contract copied stays as it is.
+     */
+    function arc_copy_to_draft(PDO $conn, int $companyId, int $id, ?int $userId): int
+    {
+        $c = arc_contract($conn, $companyId, $id);
+        if (!$c) {
+            throw new RuntimeException('Contract not found.');
+        }
+        $data = array_intersect_key($c, array_flip(array_merge(array_keys(ARC_FIELDS), ['booking_id', 'letterhead_id'])));
+        $data['contract_date'] = date('Y-m-d');
+        $newId = arc_save_contract($conn, $companyId, null, $data, $userId);
+        // Its clauses as they are in that contract (its own copy), so the wording carries over exactly.
+        acl_save_own($conn, $newId, acl_contract_clauses($conn, $companyId, $c));
+        acl_log($conn, $newId, null, 'Copied from contract #' . $id, 'copied', $userId);
+        return $newId;
     }
 
     function arc_cancel_contract(PDO $conn, int $companyId, int $id, string $reason, ?int $userId): void

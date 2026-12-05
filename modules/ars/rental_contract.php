@@ -20,14 +20,16 @@ $self = 'rental_contract.php';
 $error = '';
 $success = '';
 $messages = ['Draft saved.', 'Contract confirmed as final. PDF generated.', 'Draft deleted.', 'Contract cancelled.',
-    'Letterhead added.', 'Letterhead updated.', 'Letterhead deleted.', 'Contract draft created from the reservation.'];
+    'Letterhead added.', 'Letterhead updated.', 'Letterhead deleted.', 'Contract draft created from the reservation.',
+    'Clause saved.', 'Clause added.', 'Clause removed.', 'Clause back to the standard wording.', 'Clause added back.', 'Clause moved.',
+    'All clauses back to the standard ones.', 'Copied to a new draft.', 'Contract cancelled and copied to a new draft.'];
 
 $action = $_POST['action'] ?? $_GET['action'] ?? '';
 
 // A draft opened for editing (?edit=); final and cancelled ones are never loaded into the form
 $editId = (int)($_POST['id'] ?? $_GET['edit'] ?? 0) ?: null;
 $editing = null;
-if ($editId && in_array($action, ['', 'save', 'confirm'], true)) {
+if ($editId && in_array($action, ['', 'save', 'confirm', 'clause'], true)) {
     $editing = arc_contract($conn, $arsCompanyId, $editId);
     if (!$editing || $editing['status'] !== 'draft') {
         $editing = null;
@@ -46,12 +48,14 @@ if ($action === 'booking_values') {
 if ($action === 'preview') {
     header('Content-Type: text/html; charset=UTF-8');
     try {
-        $data = !empty($_GET['view_id'])
-            ? (arc_contract($conn, $arsCompanyId, (int)$_GET['view_id']) ?: arc_input([]))
-            : arc_input($_GET);
+        // The clauses: the saved contract's own, or (typed form) those of the draft being edited; none = the standard ones.
+        $clausesOf = !empty($_GET['view_id']) ? arc_contract($conn, $arsCompanyId, (int)$_GET['view_id'])
+            : (!empty($_GET['clauses_of']) ? arc_contract($conn, $arsCompanyId, (int)$_GET['clauses_of']) : null);
+        $data = !empty($_GET['view_id']) ? ($clausesOf ?: arc_input([])) : arc_input($_GET);
         $letterhead = arc_letterhead($conn, $arsCompanyId, (int)($data['letterhead_id'] ?? 0) ?: null);
         $pdfUrl = $self . '?action=lh_pdf&lh_id=' . (int)$letterhead['id'] . '&v=' . urlencode((string)($letterhead['updated_at'] ?? ''));
-        echo arc_preview_html(arc_fill(arc_template_html(), $data), $letterhead, $pdfUrl);
+        $markChanged = !$clausesOf || $clausesOf['status'] === 'draft'; // the yellow bar: drafts only, never on the PDF
+        echo arc_preview_html(arc_contract_html($conn, $arsCompanyId, $data, $clausesOf, $markChanged), $letterhead, $pdfUrl);
     } catch (Throwable $e) {
         echo '<p style="font-family:sans-serif;color:#b02a37;padding:20px;">' . h($e->getMessage()) . '</p>';
     }
@@ -142,6 +146,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'cancel') {
             arc_cancel_contract($conn, $arsCompanyId, $postId, (string)($_POST['cancel_reason'] ?? ''), $userId);
             $msg = 'Contract cancelled.';
+            if (!empty($_POST['then_copy'])) {
+                // "Cancel and copy to new draft": the replacement opens straight away.
+                $newId = arc_copy_to_draft($conn, $arsCompanyId, $postId, $userId);
+                header('Location: ' . $self . '?edit=' . $newId . '&msg=' . urlencode('Contract cancelled and copied to a new draft.'));
+                exit;
+            }
+        } elseif ($action === 'copy') {
+            // A final or cancelled contract copied into a new draft (same details and clauses), opened for editing.
+            $newId = arc_copy_to_draft($conn, $arsCompanyId, $postId, $userId);
+            header('Location: ' . $self . '?edit=' . $newId . '&msg=' . urlencode('Copied to a new draft.'));
+            exit;
+        } elseif ($action === 'clause') {
+            // The Clauses popup of a draft: one clause saved, added, removed, reset or moved.
+            $do = (string)($_POST['do'] ?? '');
+            $show = acl_contract_change($conn, $arsCompanyId, $postId, $do, (string)($_POST['ckey'] ?? ''),
+                array_intersect_key($_POST, array_flip(['title_en', 'body_en', 'title_ar', 'body_ar'])), $userId);
+            $done = ['save' => ($_POST['ckey'] ?? '') === 'new' ? 'Clause added.' : 'Clause saved.', 'remove' => 'Clause removed.',
+                'reset' => 'Clause back to the standard wording.', 'add_std' => 'Clause added back.', 'up' => 'Clause moved.',
+                'down' => 'Clause moved.', 'reset_all' => 'All clauses back to the standard ones.'];
+            header('Location: ' . $self . '?edit=' . $postId . '&clauses=' . urlencode($show) . '&msg=' . urlencode($done[$do] ?? 'Clause saved.'));
+            exit;
         } elseif ($action === 'lh_save' || $action === 'lh_delete') {
             arc_letterheads($conn, $arsCompanyId);
             $lhId = (int)($_POST['letterhead_id'] ?? 0) ?: null;
@@ -162,6 +187,32 @@ if (!$error && in_array($_GET['msg'] ?? '', $messages, true)) {
 }
 
 $viewing = !empty($_GET['view']) ? arc_contract($conn, $arsCompanyId, (int)$_GET['view']) : null;
+
+// The Clauses popup: of the draft being edited (editable), or of the contract opened full screen (read only unless a draft).
+$clContract = $editing ?: $viewing;
+$clList = $clStd = $clHistory = $clMissing = [];
+$clEditable = false;
+if ($clContract) {
+    arc_ensure_tables($conn);
+    $clContract = arc_contract($conn, $arsCompanyId, (int)$clContract['id']) ?: $clContract; // with its latest clauses
+    $clList = acl_contract_clauses($conn, $arsCompanyId, $clContract);
+    $clStd = acl_standard_by_key($conn, $arsCompanyId);
+    $clHistory = acl_history($conn, (int)$clContract['id']);
+    $clEditable = $clContract['status'] === 'draft';
+    $inContract = array_column($clList, 'ckey');
+    // Standard clauses (switched on) this contract does not have: they can be added back.
+    foreach (acl_standard($conn, $arsCompanyId, true) as $sc) {
+        if (!in_array($sc['ckey'], $inContract, true)) {
+            $clMissing[] = $sc;
+        }
+    }
+}
+$clShow = (string)($_GET['clauses'] ?? '');
+$isOwnerAdmin = function_exists('has_role') && (has_role('Owner', $conn) || has_role('Admin', $conn));
+// "Edit John Smith contract clauses": the tenant as saved (short), so it is clear which contract's clauses these are.
+$clTenant = $clContract ? trim((string)$clContract['tenant_name']) : '';
+$clTenant = mb_strlen($clTenant) > 30 ? mb_substr($clTenant, 0, 28) . '…' : $clTenant;
+$clButton = 'Edit ' . ($clTenant !== '' ? $clTenant . ' ' : 'this ') . 'contract clauses';
 
 $userName = function ($id) use ($conn) {
     if (!$id) {
@@ -214,7 +265,8 @@ ars_shell_begin([
     'title' => 'ARS Rental Contract',
     'subtitle' => 'Short-Term Lease Agreement in English and Arabic',
     'breadcrumbs' => [['label' => 'ARS', 'href' => 'index.php'], ['label' => 'Rental Contract']],
-    'actions_html' => '<button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#letterheadModal"><i class="bi bi-image"></i> Letterheads</button>'
+    'actions_html' => ($isOwnerAdmin ? '<a href="rental_contract_clauses.php" class="btn btn-outline-secondary btn-sm"><i class="bi bi-list-ol"></i> Edit clauses for standard template</a> ' : '')
+        . '<button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#letterheadModal"><i class="bi bi-image"></i> Letterheads</button>'
         . ' <a href="' . $self . '" class="btn btn-primary btn-sm"><i class="bi bi-plus-circle"></i> New Contract</a>',
     'legacy_bootstrap' => true,
 ]);
@@ -325,7 +377,14 @@ ars_shell_begin([
         <div class="card">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <span><i class="bi bi-eye"></i> Preview</span>
-                <small class="text-muted">Updates as you type. The PDF splits it into A4 pages.</small>
+                <span class="d-flex align-items-center gap-2">
+                    <small class="text-muted">Updates as you type. The PDF splits it into A4 pages.</small>
+                    <?php if ($editing): ?>
+                        <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#clausesModal"><i class="bi bi-list-ol"></i> <?= h($clButton) ?></button>
+                    <?php else: ?>
+                        <span title="Save the draft first, then change its clauses"><button type="button" class="btn btn-sm btn-outline-secondary" disabled><i class="bi bi-list-ol"></i> Edit this contract clauses</button></span>
+                    <?php endif; ?>
+                </span>
             </div>
             <div class="card-body p-0">
                 <iframe id="previewFrame" style="width:100%; height:1000px; border:0; background:#e9ecef;"></iframe>
@@ -402,6 +461,7 @@ ars_shell_begin([
                 <iframe src="<?= $self ?>?action=preview&view_id=<?= (int)$viewing['id'] ?>" style="width:100%; height:100%; border:0;"></iframe>
             </div>
             <div class="modal-footer py-2">
+                <button type="button" class="btn btn-outline-primary me-auto" data-bs-toggle="modal" data-bs-target="#clausesModal"><i class="bi bi-list-ol"></i> <?= h($viewing['status'] === 'draft' ? $clButton : 'View ' . ($clTenant !== '' ? $clTenant . ' ' : 'this ') . 'contract clauses') ?></button>
                 <a href="<?= $self ?>" class="btn btn-secondary">Close</a>
                 <?php if (!empty($viewing['contract_path'])): ?>
                     <a href="?id=<?= (int)$viewing['id'] ?>&action=download" class="btn btn-success"><i class="bi bi-download"></i> Download PDF</a>
@@ -437,17 +497,78 @@ ars_shell_begin([
                 <div class="modal-body">
                     <label class="form-label">Reason for cancelling *</label>
                     <textarea name="cancel_reason" class="form-control" rows="3" required></textarea>
-                    <small class="text-muted">The contract stays in the list as Cancelled, with this reason.</small>
+                    <small class="text-muted">The contract stays in the list as Cancelled, with this reason. <strong>Cancel and copy to new draft</strong> also opens a new draft with the same details and clauses, to change and confirm.</small>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-toggle="modal" data-bs-target="#fullModal">Back</button>
-                    <button type="submit" class="btn btn-danger"><i class="bi bi-x-circle"></i> Cancel Contract</button>
+                    <button type="submit" class="btn btn-outline-danger"><i class="bi bi-x-circle"></i> Cancel Contract</button>
+                    <button type="submit" name="then_copy" value="1" class="btn btn-danger"><i class="bi bi-files"></i> Cancel and copy to new draft</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
 <?php endif; ?>
+<?php endif; ?>
+
+<?php if ($clContract): ?>
+<!-- Clauses popup: this contract's own clauses -->
+<div class="modal fade" id="clausesModal" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div>
+                    <h5 class="modal-title mb-0"><?= h(($clTenant !== '' ? $clTenant . ' ' : '') . 'contract clauses') ?> <small class="text-muted">· Contract #<?= (int)$clContract['id'] ?></small> <?= $badge($clContract['status'], 'ms-1') ?></h5>
+                    <small class="text-muted">
+                        <?= $clEditable
+                            ? 'NB: You are editing this contract only. Other contracts and the standard template stay as they are.'
+                            : 'Read only: the clauses this contract was confirmed with.' ?>
+                    </small>
+                </div>
+                <?php if (!$editing && $viewing): ?>
+                    <button type="button" class="btn-close" data-bs-toggle="modal" data-bs-target="#fullModal"></button>
+                <?php else: ?>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <?php endif; ?>
+            </div>
+            <div class="modal-body">
+                <?php
+                $ce = ['mode' => 'contract', 'list' => $clList, 'std' => $clStd, 'editable' => $clEditable,
+                    'post' => ['action' => 'clause', 'id' => (int)$clContract['id']], 'missing' => $clMissing, 'show' => $clShow];
+                require __DIR__ . '/includes/ars_clause_editor.php';
+                ?>
+            </div>
+            <div class="modal-footer py-2 justify-content-between">
+                <div>
+                    <button type="button" class="btn btn-sm btn-link" data-bs-toggle="collapse" data-bs-target="#clHistory"><i class="bi bi-clock-history"></i> History (<?= count($clHistory) ?>)</button>
+                </div>
+                <?php if ($clEditable && !empty($clContract['clauses'])): ?>
+                    <form method="POST" onsubmit="return confirm('Put all the clauses of this contract back to the standard ones? Your changes to its clauses will be lost.');">
+                        <?php csrf_field(); ?>
+                        <input type="hidden" name="action" value="clause">
+                        <input type="hidden" name="do" value="reset_all">
+                        <input type="hidden" name="id" value="<?= (int)$clContract['id'] ?>">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-counterclockwise"></i> Reset all to standard</button>
+                    </form>
+                <?php endif; ?>
+                <div class="collapse w-100" id="clHistory">
+                    <?php if (!$clHistory): ?>
+                        <div class="small text-muted">No clause of this contract has been changed.</div>
+                    <?php else: ?>
+                        <table class="table table-sm small mb-0">
+                            <thead><tr><th>When</th><th>Who</th><th>What</th><th>Clause</th></tr></thead>
+                            <tbody>
+                                <?php foreach ($clHistory as $hh): ?>
+                                    <tr><td class="text-nowrap"><?= h(date('d/m/Y H:i', strtotime($hh['at']))) ?></td><td><?= h($hh['by']) ?></td><td><?= h($hh['action']) ?></td><td><?= h($hh['title']) ?></td></tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
 <?php endif; ?>
 
 <!-- Letterheads popup -->
@@ -570,9 +691,14 @@ document.addEventListener('DOMContentLoaded', function () {
             else { params.set(el.name, el.value); }
         });
         params.set('action', 'preview');
+        <?php if ($editing): ?>params.set('clauses_of', '<?= (int)$editId ?>'); // this draft's own clauses
+        <?php endif; ?>
         frame.src = '<?= $self ?>?' + params.toString();
     }
     var timer;
+    window.arcFormDirty = false; // the Clauses popup asks before a clause save drops unsaved typing
+    form.addEventListener('input', function () { window.arcFormDirty = true; });
+    form.addEventListener('submit', function () { window.arcFormDirty = false; });
     form.querySelectorAll('.arc-field').forEach(function (el) {
         el.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(refreshPreview, 400); });
         el.addEventListener('change', refreshPreview);
@@ -649,10 +775,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
     <?php if ($viewing): ?>
     new bootstrap.Modal(document.getElementById('fullModal')).show();
+    <?php elseif ($editing && $clShow !== ''): ?>
+    new bootstrap.Modal(document.getElementById('clausesModal')).show(); // back from a clause change
     <?php endif; ?>
     if (window.location.search.indexOf('msg=') !== -1) {
         var url = new URL(window.location);
         url.searchParams.delete('msg');
+        url.searchParams.delete('clauses');
         window.history.replaceState({}, '', url);
     }
 });
