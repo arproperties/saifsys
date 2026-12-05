@@ -154,7 +154,7 @@ $arsBillExtensionEntry = static function (array $entry) use ($conn, $arsCompanyI
 // again at the new figures; a new note alone leaves the invoice be. The caller
 // owns the transaction and rolls it back when this does not succeed, so a
 // period is never left half-corrected.
-$arsApplyExtensionEdit = static function (array $entry, array $in) use ($conn, $arsCompanyId, &$bookingId, $arsReverseExtensionBill, $arsBillExtensionEntry): array {
+$arsApplyExtensionEdit = static function (array $entry, array $in) use ($conn, $arsCompanyId, $userId, &$booking, &$bookingId, $arsReverseExtensionBill, $arsBillExtensionEntry): array {
     $entryId = (int)$entry['id'];
     $billed = !empty($entry['document_id']);
     $invoiceChanged = $in['from'] !== (string)$entry['extended_from']
@@ -165,6 +165,76 @@ $arsApplyExtensionEdit = static function (array $entry, array $in) use ($conn, $
         ars_require_booking_action($conn, 'delete_extension_bill');
         if ((float)($in['amount'] ?? 0) <= 0) {
             return ['success' => false, 'error' => 'A billed period needs a price. Delete the period instead if nothing is to be charged.'];
+        }
+    }
+
+    // Billed and money already received on it: its invoice cannot be reversed. A new price is posted as the
+    // difference instead (as the original stay's price is): an adjustment invoice if higher, a credit note tied
+    // to this invoice if lower. Its dates cannot change.
+    if ($rebill) {
+        $docSt = $conn->prepare("SELECT * FROM ars_financial_documents WHERE id = ? AND booking_id = ? AND company_id = ?
+            AND status NOT IN ('draft', 'voided', 'reversed')");
+        $docSt->execute([(int)$entry['document_id'], $bookingId, $arsCompanyId]);
+        $doc = $docSt->fetch(PDO::FETCH_ASSOC);
+        if ($doc && (float)$doc['balance_due'] < (float)$doc['total_amount'] - 0.009) {
+            if ($in['from'] !== (string)$entry['extended_from'] || $in['to'] !== (string)$entry['extended_to']) {
+                return ['success' => false, 'error' => 'This period is billed and paid, so its dates cannot change. Change only its price, or add a new period.'];
+            }
+            require_once __DIR__ . '/includes/ars_accounting.php';
+            require_once __DIR__ . '/includes/ars_financial_adapter.php';
+            require_once __DIR__ . '/includes/ars_financial_adapter_phase2d.php';
+            if (!ars_financial_adapter_enabled($conn, $arsCompanyId)) {
+                return ['success' => false, 'error' => 'Financial adapter is disabled, so the difference cannot be posted.'];
+            }
+            $old = round((float)($entry['amount'] ?? 0), 2);
+            $new = round((float)$in['amount'], 2);
+            $diff = round($new - $old, 2);
+            $desc = 'Extension ' . date('d M Y', strtotime((string)$entry['extended_from'])) . ' to ' . date('d M Y', strtotime((string)$entry['extended_to']))
+                . ' (' . ($doc['document_number'] ?? '') . ') price corrected: AED ' . number_format($old, 2) . ' → AED ' . number_format($new, 2);
+            $key = 'extfix:' . $entryId . ':' . $old . ':' . $new . ':' . md5((string)microtime(true));
+            if ($diff > 0) {
+                $r = ars_adapter_create_adjustment_invoice($conn, $booking, [
+                    'user_id' => $userId, 'amount_net' => $diff, 'description' => $desc,
+                    'account_role' => 'ROOM_REVENUE', 'idempotency_key' => $key,
+                ]);
+                if (empty($r['success'])) {
+                    return ['success' => false, 'error' => 'Nothing was changed. ' . ($r['error'] ?? 'Adjustment invoice failed')];
+                }
+                // As the Money tab's adjustment: the booking total moves through a charge row.
+                if (empty($r['replay'])) {
+                    $amounts = ars_adapter_vat_split($diff, $booking);
+                    $conn->prepare("INSERT INTO ars_booking_charges
+                        (booking_id, charge_type, description, quantity, unit_price, total, charge_date, financial_document_id)
+                        VALUES (?, 'other', ?, 1, ?, ?, CURDATE(), ?)")
+                        ->execute([$bookingId, mb_substr($desc, 0, 255), $amounts['net'], $amounts['net'], $r['document_id'] ?? null]);
+                }
+            } else {
+                $r = ars_adapter_create_credit_note($conn, $booking, [
+                    'user_id' => $userId, 'amount_net' => -$diff, 'description' => $desc,
+                    'to_guest_credit' => false, 'parent_document_id' => (int)$doc['id'], 'idempotency_key' => $key,
+                ]);
+                if (empty($r['success'])) {
+                    return ['success' => false, 'error' => 'Nothing was changed. ' . ($r['error'] ?? 'Credit note failed')];
+                }
+            }
+            $conn->prepare("UPDATE ars_booking_extension_log SET rate_per_night = ?, amount = ?, note = ? WHERE id = ? AND booking_id = ? AND company_id = ?")
+                ->execute([$in['rate'], $in['amount'], $in['note'], $entryId, $bookingId, $arsCompanyId]);
+            ars_booking_activity_log($conn, [
+                'company_id' => $arsCompanyId,
+                'booking_id' => $bookingId,
+                'booking_number' => $booking['booking_number'] ?? null,
+                'event_category' => 'financial',
+                'event_type' => 'extension_price_corrected',
+                'title' => 'Paid extension price corrected (' . ($diff > 0 ? 'extra invoice' : 'credit note') . ' AED ' . number_format(abs($diff), 2) . ')',
+                'description' => $desc,
+                'previous_value' => number_format($old, 2, '.', ''),
+                'new_value' => number_format($new, 2, '.', ''),
+                'related_entity_type' => 'ars_financial_document',
+                'related_entity_id' => $r['document_id'] ?? null,
+                'created_by' => $userId,
+            ]);
+            return ['success' => true, 'rebill' => true, 'new_doc' => ['success' => true, 'document_id' => $r['document_id'] ?? null,
+                'document_number' => $r['document_number'] ?? null]];
         }
     }
     $newDoc = null;

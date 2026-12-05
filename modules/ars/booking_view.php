@@ -1522,7 +1522,16 @@ echo $arsWsLifecycleHtml;
                         <tr><td colspan="7" class="text-center text-muted py-3">No extensions recorded yet.</td></tr>
                     <?php endif; ?>
                     <?php foreach ($extensionDisplayRows as $ex): ?>
-                        <?php $exBilled = !empty($ex['document_id']); ?>
+                        <?php
+                        $exBilled = !empty($ex['document_id']);
+                        // Money already received on its invoice: editing then posts the difference instead.
+                        $exReceived = false;
+                        foreach ($extensionDocs as $exDoc) {
+                            if ($exBilled && (int)$exDoc['id'] === (int)$ex['document_id']) {
+                                $exReceived = (float)$exDoc['balance_due'] < (float)$exDoc['total_amount'] - 0.009;
+                            }
+                        }
+                        ?>
                         <tr>
                             <td data-label="Extended from" class="text-nowrap"><?= h(date('d M Y', strtotime((string)$ex['extended_from']))) ?></td>
                             <td data-label="Extended to" class="text-nowrap fw-semibold"><?= h(date('d M Y', strtotime((string)$ex['extended_to']))) ?></td>
@@ -1577,6 +1586,7 @@ echo $arsWsLifecycleHtml;
                                         data-amount="<?= ($ex['amount'] ?? null) !== null ? h(number_format((float)$ex['amount'], 2, '.', '')) : '' ?>"
                                         data-note="<?= h((string)($ex['note'] ?? '')) ?>"
                                         data-billed="<?= $exBilled ? '1' : '0' ?>"
+                                        data-received="<?= $exReceived ? '1' : '0' ?>"
                                         title="Edit this period" aria-label="Edit this period"><i class="bi bi-pencil"></i></button>
                                 <?php endif; ?>
                                 <?php if (!$exBilled): ?>

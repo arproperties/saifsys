@@ -2102,7 +2102,24 @@
         fields.extended_from !== extendEditing.from ||
         fields.extended_to !== extendEditing.to ||
         Math.abs(newAmount - extendEditing.amount) > 0.004;
-      if (extendEditing.billed && invoiceChanged && !window.confirm(
+      // Billed and (partly) paid: its invoice stays. Only the price can change, and the difference is posted.
+      if (extendEditing.billed && extendEditing.received && invoiceChanged) {
+        if (fields.extended_from !== extendEditing.from || fields.extended_to !== extendEditing.to) {
+          showAlert('This period is billed and paid, so its dates cannot change. Change only its price, or add a new period.', 'danger', 'extendPanelAlert');
+          return;
+        }
+        var paidDiff = Math.round((newAmount - extendEditing.amount) * 100) / 100;
+        if (!window.confirm(
+          'This period is already billed and paid.\n\n' +
+          'Price: ' + extendMoney(extendEditing.amount) + ' → ' + extendMoney(newAmount) + '\n\n' +
+          (paidDiff > 0
+            ? 'Saving keeps its invoice and raises an extra invoice for ' + extendMoney(paidDiff) + '. The guest will owe this more.'
+            : 'Saving keeps its invoice and raises a credit note for ' + extendMoney(-paidDiff) + '. As it is already paid, this becomes credit for the guest.') +
+          '\n\nContinue?'
+        )) {
+          return;
+        }
+      } else if (extendEditing.billed && invoiceChanged && !window.confirm(
         'This period is already billed.\n\n' +
         'Saving reverses its invoice and raises a new one for ' + extendMoney(newAmount) + '. ' +
         'Nothing changes if a payment is recorded against it.'
@@ -2203,7 +2220,8 @@
       from: btn.getAttribute('data-from') || '',
       to: btn.getAttribute('data-to') || '',
       amount: amount,
-      billed: btn.getAttribute('data-billed') === '1'
+      billed: btn.getAttribute('data-billed') === '1',
+      received: btn.getAttribute('data-received') === '1'
     };
     extendFormFill({
       from: extendEditing.from,
