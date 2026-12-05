@@ -117,6 +117,10 @@ check('Ledgerly key refused on module=ars', 403, $s);
 check('Ledgerly key refused on the old ARS address', 403, $s);
 [$s] = door('module=realestate&action=directory', ['X-Ledgerly-Key: ' . $ledgerlyKey]);
 check('Ledgerly key refused on module=realestate', 403, $s);
+[$s] = door('module=finance&action=bank_accounts&company=3', ['X-Ledgerly-Key: ' . $ledgerlyKey]);
+check('Ledgerly key refused on another company', 403, $s);
+[$s] = door('module=finance&action=bank_accounts', ['X-Ledgerly-Key: ' . $ledgerlyKey]);
+check('Ledgerly key refused without company', 403, $s);
 [$s] = door('module=finance&action=bank_accounts&company=' . $company, ['X-Ledgerly-Key: wrong']);
 check('wrong Ledgerly key refused', 401, $s);
 [$s] = door('module=finance&action=bank_accounts&company=' . $company, ['X-Ledgerly-Key: ']);
@@ -127,7 +131,7 @@ check('no key refused', 401, $s);
 check('Jarvis key may read finance', 200, $s);
 
 // 2. Parameters.
-[$s] = ledgerly('module=finance&action=leases');
+[$s] = door('module=finance&action=leases', ['X-Jarvis-Key: ' . $jarvisKey]);
 check('leases without company is a bad request', 400, $s);
 [$s] = ledgerly("module=finance&action=leases&company={$company}&from=2026-13-01");
 check('leases with a bad from is a bad request', 400, $s);
@@ -230,11 +234,11 @@ foreach ([
 }
 
 // 7. Files.
-[$s] = ledgerly('module=finance&action=file&ref=nope:1');
+[$s] = ledgerly('module=finance&action=file&ref=nope:1&company=' . $company);
 check('unknown file kind is a bad request', 400, $s);
-[$s] = ledgerly('module=finance&action=file&ref=' . rawurlencode('journal:../../includes/config.php'));
+[$s] = ledgerly('module=finance&action=file&ref=' . rawurlencode('journal:../../includes/config.php') . '&company=' . $company);
 check('path in ref is refused', 400, $s);
-[$s] = ledgerly('module=finance&action=file&ref=journal:999999999');
+[$s] = ledgerly('module=finance&action=file&ref=journal:999999999&company=' . $company);
 check('missing attachment is 404', 404, $s);
 
 $dir = dirname(__DIR__) . '/uploads/journal_attachments';
@@ -259,7 +263,7 @@ try {
     $evil2 = (int)$conn->lastInsertId();
     $made[] = $evil2;
 
-    [$s, $h, $body] = door("module=finance&action=file&ref=journal:{$okId}", ['X-Ledgerly-Key: ' . $ledgerlyKey]);
+    [$s, $h, $body] = door("module=finance&action=file&ref=journal:{$okId}&company={$company}", ['X-Ledgerly-Key: ' . $ledgerlyKey]);
     check('file streams', 200, $s);
     check('file bytes are the bytes on disk', true, $body === $bytes);
     // PHP appends its default_charset to text/* types.
@@ -267,11 +271,15 @@ try {
     check('file Content-Length', (string)strlen($bytes), $h['content-length'] ?? null);
     check('file X-File-Name', 'proof.txt', $h['x-file-name'] ?? null);
     [$s] = door("module=finance&action=file&ref=journal:{$okId}&company=" . ($company + 1000), ['X-Ledgerly-Key: ' . $ledgerlyKey]);
+    check('Ledgerly file of another company is 403', 403, $s);
+    [$s] = door("module=finance&action=file&ref=journal:{$okId}", ['X-Ledgerly-Key: ' . $ledgerlyKey]);
+    check('Ledgerly file without company is 403', 403, $s);
+    [$s] = door("module=finance&action=file&ref=journal:{$okId}&company=" . ($company + 1000), ['X-Jarvis-Key: ' . $jarvisKey]);
     check('file of another company is 404', 404, $s);
-    [$s, $h, $body] = door("module=finance&action=file&ref=journal:{$evilId}", ['X-Ledgerly-Key: ' . $ledgerlyKey]);
+    [$s, $h, $body] = door("module=finance&action=file&ref=journal:{$evilId}&company={$company}", ['X-Ledgerly-Key: ' . $ledgerlyKey]);
     check('stored path climbing out of uploads/ is refused', 404, $s);
     check('nothing of config.php leaks', false, strpos($body, 'DB_PASS') !== false);
-    [$s] = door("module=finance&action=file&ref=journal:{$evil2}", ['X-Ledgerly-Key: ' . $ledgerlyKey]);
+    [$s] = door("module=finance&action=file&ref=journal:{$evil2}&company={$company}", ['X-Ledgerly-Key: ' . $ledgerlyKey]);
     check('relative path outside uploads/ is refused', 404, $s);
 } finally {
     if ($made) {
