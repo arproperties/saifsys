@@ -1265,3 +1265,56 @@ function rpay_reem_date($stamp): string
     }
     return (new DateTime('@' . $n))->setTimezone(new DateTimeZone('Asia/Dubai'))->format('Y-m-d');
 }
+
+/**
+ * Switch "create the payment automatically" off (or on) for one entry. Everything else about
+ * the entry is sent back to Reem exactly as Reem has it. Returns the entry as saved.
+ */
+function rpay_set_entry_auto(string $code, int $entryId, bool $auto): array
+{
+    foreach (rpay_reem($code, 'GET', '/entries')['entries'] ?? [] as $e) {
+        if ((int)($e['id'] ?? 0) === $entryId) {
+            return rpay_reem($code, 'PUT', '/entries/' . $entryId, [
+                'title' => (string)($e['title'] ?? ''), 'building_id' => (string)($e['building']['id'] ?? ''), 'new_building' => '',
+                'head_id' => (string)($e['head']['id'] ?? ''), 'new_head' => '', 'unit' => (string)($e['unit'] ?? ''),
+                'amount' => number_format((float)($e['amount'] ?? 0), 2, '.', ''), 'day' => (string)($e['day'] ?? 1),
+                'auto_create' => $auto, 'first_month' => (string)($e['first_month'] ?? ''), 'notes' => (string)($e['notes'] ?? ''),
+            ]);
+        }
+    }
+    throw new BinvError('The entry of this payment could not be found.');
+}
+
+/**
+ * The payments of one month that nobody made by hand: Reem created them itself on their day.
+ * Read from Reem's activity list (read only), where those lines are kept under "Reem (automatic)".
+ * A payment from before that list was kept is not in it, so it is not marked.
+ * Returns [payment id => true]. If Reem cannot say, nothing is marked and the page goes on.
+ */
+function rpay_auto_due_ids(string $code, string $month): array
+{
+    $first = DateTimeImmutable::createFromFormat('!Y-m', $month);
+    if (!$first) {
+        return [];
+    }
+    // A month's payments are created on their day in that month; a month missed is made up soon after.
+    $q = ['from' => $first->format('Y-m-d'), 'to' => $first->modify('last day of next month')->format('Y-m-d'), 'type' => 'added', 'by' => 'auto'];
+    $ids = [];
+    try {
+        for ($page = 1; $page <= 15; $page++) {
+            $data = rpay_reem($code, 'GET', '/activity?' . http_build_query($q + ($page > 1 ? ['page' => $page] : [])), null, 8);
+            foreach ((array)($data['activity'] ?? []) as $a) {
+                if (($a['action'] ?? '') === 'payment_created' && ($a['ref_kind'] ?? '') === 'payment'
+                    && empty($a['by_id']) && (string)($a['month'] ?? '') === $month && (int)($a['ref_id'] ?? 0) > 0) {
+                    $ids[(int)$a['ref_id']] = true;
+                }
+            }
+            if (empty($data['more'])) {
+                break;
+            }
+        }
+    } catch (Throwable $e) {
+        return $ids;
+    }
+    return $ids;
+}
