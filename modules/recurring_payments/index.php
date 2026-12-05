@@ -99,6 +99,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         header('Location: ' . $selfUrl . (strpos($selfUrl, '?') === false ? '?' : '&') . 'groups=1');
         exit;
     }
+    if (($_POST['action'] ?? '') === 'stop_auto') {
+        // "Stop auto" on a payment Reem created itself: its entry becomes manual first (so nothing
+        // new comes by itself), then this one payment is kept (as typed) or deleted.
+        $dueId = (int)($_POST['due'] ?? 0);
+        $delete = ($_POST['what'] ?? '') === 'delete';
+        try {
+            $due = rpay_reem($code, 'GET', '/dues/' . $dueId)['due'] ?? [];
+            $title = (string)($due['title'] ?? 'This payment');
+            if ($delete && (float)($due['received'] ?? 0) > 0) {
+                throw new BinvError('Money has been received on "' . $title . '", so it cannot be deleted here. Nothing was changed.');
+            }
+            rpay_set_entry_auto($code, (int)($due['entry_id'] ?? 0), false);
+            $said = 'Automatic payments are stopped for "' . $title . '". Create the next ones with "Create next".';
+            try {
+                if ($delete) {
+                    rpay_reem($code, 'DELETE', '/dues/' . $dueId);
+                    $said .= ' This payment is deleted.';
+                } else {
+                    $date = is_string($_POST['due_date'] ?? null) && trim($_POST['due_date']) !== '' ? trim($_POST['due_date']) : (string)($due['due_date'] ?? '');
+                    $amount = is_string($_POST['amount'] ?? null) && trim($_POST['amount']) !== '' ? trim($_POST['amount']) : (string)($due['amount'] ?? '');
+                    if ($date !== (string)($due['due_date'] ?? '') || (float)$amount !== (float)($due['amount'] ?? 0)) {
+                        $saved = rpay_reem($code, 'PUT', '/dues/' . $dueId, ['due_date' => $date, 'amount' => $amount]);
+                        $said .= ' This payment is kept: due ' . rpay_date($saved['due_date'] ?? '') . ', ' . rpay_money($saved['amount'] ?? 0) . '.';
+                    } else {
+                        $said .= ' This payment is kept as it is.';
+                    }
+                }
+                binv_flash($said);
+            } catch (BinvError $e) {
+                binv_flash($said . ' But this payment was not changed: ' . $e->getMessage(), 'warning');
+            }
+        } catch (BinvError $e) {
+            binv_flash($e->getMessage(), 'danger');
+        }
+        header('Location: ' . $selfUrl);
+        exit;
+    }
+    if (($_POST['action'] ?? '') === 'create_next') {
+        // A manual entry's next payment, made by hand: for the date picked (none: this month), with its own amount if one is typed.
+        $date = is_string($_POST['date'] ?? null) ? trim($_POST['date']) : '';
+        $amount = is_string($_POST['amount'] ?? null) ? trim($_POST['amount']) : '';
+        try {
+            $due = rpay_reem($code, 'POST', '/entries/' . (int)($_POST['entry'] ?? 0) . '/dues', $date !== '' ? ['date' => $date] : null);
+            $said = 'Payment for ' . rpay_month_label((string)($due['month'] ?? '')) . ' created for "' . ($due['title'] ?? '') . '".';
+            if ($amount !== '' && (float)$amount !== (float)($due['amount'] ?? 0)) {
+                try {
+                    $saved = rpay_reem($code, 'PUT', '/dues/' . (int)($due['id'] ?? 0), ['due_date' => (string)($due['due_date'] ?? ''), 'amount' => $amount]);
+                    $said .= ' Amount: ' . rpay_money($saved['amount'] ?? 0) . '.';
+                } catch (BinvError $e) {
+                    $said .= ' But the amount was not changed: ' . $e->getMessage();
+                }
+            }
+            binv_flash($said);
+        } catch (BinvError $e) {
+            binv_flash($e->getMessage(), 'danger');
+        }
+        header('Location: ' . $selfUrl);
+        exit;
+    }
     // Otherwise only "set pending" is done here; marking paid has its own page, for the account and the file.
     $dueId = (int)($_POST['due'] ?? 0);
     try {
@@ -164,8 +223,18 @@ foreach ($data['dues'] ?? [] as $d) {
 // (from the first entry, 12 months back at most), not only the month on screen.
 $today = (new DateTime('now', new DateTimeZone('Asia/Dubai')))->format('Y-m-d');
 $dueNow = []; // group id => how many
+// The entries, read once: for the bell below, and to know which entries are manual (their payments are not created by themselves).
 try {
-    $firsts = array_filter(array_map(function ($e) { return (string)($e['first_month'] ?? ''); }, rpay_reem($code, 'GET', '/entries')['entries'] ?? []));
+    $entriesAll = rpay_reem($code, 'GET', '/entries')['entries'] ?? [];
+} catch (BinvError $e) {
+    $entriesAll = [];
+}
+$entryInfo = []; // entry id => ['auto' => creates its own payments, 'active' => not paused]
+foreach ($entriesAll as $e) {
+    $entryInfo[(int)($e['id'] ?? 0)] = ['auto' => !empty($e['auto_create']), 'active' => !empty($e['active'])];
+}
+try {
+    $firsts = array_filter(array_map(function ($e) { return (string)($e['first_month'] ?? ''); }, $entriesAll));
     $from = max($firsts ? min($firsts) : substr($today, 0, 7), (new DateTime('first day of this month'))->modify('-11 months')->format('Y-m'));
     $shownMonth = (string)($data['month'] ?? '');
     for ($m = DateTime::createFromFormat('!Y-m', $from); $m && $m->format('Y-m') <= substr($today, 0, 7); $m->modify('+1 month')) {
@@ -208,6 +277,8 @@ if ($grpPick !== '') {
         return $grpPick === 'none' ? $groupOf($d) === 0 : $groupOf($d) === (int)$grpPick;
     }));
 }
+// The payments Reem created by itself carry a small "Auto" mark.
+$autoIds = rpay_auto_due_ids($code, (string)($data['month'] ?? date('Y-m')));
 $pend = array_values(array_filter($rows, function ($d) { return ($d['status'] ?? '') !== 'paid'; }));
 $paidL = array_values(array_filter($rows, function ($d) { return ($d['status'] ?? '') === 'paid'; }));
 $data['totals'] = [
@@ -314,8 +385,7 @@ require __DIR__ . '/includes/rpay_layout_header.php';
         </select>
       </div>
       <div class="col-6 col-md d-flex gap-2">
-        <button class="btn btn-light border flex-fill"><i class="bi bi-funnel"></i> Show</button>
-        <div class="btn-group flex-fill" role="group">
+        <button class="btn btn-light border flex-fill"><i class="bi bi-funnel"></i> Show</button>        <div class="btn-group flex-fill" role="group">
           <?php if ($groupCards): ?>
             <button type="button" class="btn btn-light border<?= $grpPick !== '' ? ' border-primary' : '' ?>" data-bs-toggle="collapse" data-bs-target="#rpGroups" aria-expanded="<?= $openGroups ? 'true' : 'false' ?>">
               <i class="bi bi-grid-3x3-gap"></i> Groups<?php if ($dueTotal): ?> <span class="rp-bell ms-1" title="<?= $dueTotal ?> due and not paid"><i class="bi bi-bell-fill"></i> <?= $dueTotal ?></span><?php endif; ?>
@@ -464,7 +534,13 @@ body.dark-mode .rp-head{ background:#0f172a; border-color:#475569; }
           <?php $paid = ($d['status'] ?? '') === 'paid'; $partly = !$paid && (float)($d['received'] ?? 0) > 0; ?>
           <?php $movedTo = !empty($d['account']['name']) && in_array(mb_strtolower(trim((string)$d['account']['name'])), $transferTo, true); ?>
           <tr class="rpay-row<?= $movedTo ? ' rp-moved-to' : '' ?>" data-due="<?= (int)$d['id'] ?>" title="Double-click for details">
-            <td class="fw-semibold"><?= h($d['title'] ?? '') ?><?php if ($movedTo): ?> <i class="bi bi-check-circle-fill" style="color:#15803d;font-size:1.1em" title="Transferred to <?= h($d['account']['name']) ?>"></i><?php endif; ?></td>
+            <?php
+              // Auto: Reem created this payment itself. Manual: its entry no longer creates payments by itself.
+              $ofEntry = $entryInfo[(int)($d['entry_id'] ?? 0)] ?? null;
+              $isAuto = isset($autoIds[(int)$d['id']]);
+              $manual = $ofEntry && !$ofEntry['auto'];
+            ?>
+            <td class="fw-semibold"><?= h($d['title'] ?? '') ?><?php if ($manual && !$paid): ?> <span class="badge text-bg-light border text-primary fw-normal" title="Manual entry: its payments are not created by themselves">Manual</span><?php elseif ($isAuto): ?> <span class="badge text-bg-light border text-muted fw-normal" title="Created automatically on its day, not by a person">Auto</span><?php endif; ?><?php if ($movedTo): ?> <i class="bi bi-check-circle-fill" style="color:#15803d;font-size:1.1em" title="Transferred to <?= h($d['account']['name']) ?>"></i><?php endif; ?></td>
             <td><?= h($d['building']['name'] ?? '') ?></td>
             <td><?= h($d['head']['name'] ?? '') ?></td>
             <td>
@@ -506,6 +582,15 @@ body.dark-mode .rp-head{ background:#0f172a; border-color:#475569; }
                 <a href="<?= h($payUrl . (int)$d['id']) ?>" class="btn btn-sm btn-success"><i class="bi bi-check-lg"></i> Mark paid</a>
               <?php endif; ?>
               <a href="<?= h($editUrl . (int)$d['id']) ?>" class="btn btn-sm btn-light border" title="Edit date, amount or attachment, or delete"><i class="bi bi-pencil"></i> Edit</a>
+              <?php if ($isAuto && !$paid && $ofEntry && $ofEntry['auto']): ?>
+                <button type="button" class="btn btn-sm btn-light border" data-bs-toggle="modal" data-bs-target="#rpStopAutoModal"
+                        data-due="<?= (int)$d['id'] ?>" data-title="<?= h($d['title'] ?? '') ?>" data-amount="<?= h(number_format((float)($d['amount'] ?? 0), 2, '.', '')) ?>"
+                        data-money="<?= h(rpay_money($d['amount'] ?? 0)) ?>" data-date="<?= h((string)($d['due_date'] ?? '')) ?>" data-date-text="<?= h(rpay_date($d['due_date'] ?? '')) ?>"
+                        data-received="<?= $partly ? '1' : '0' ?>" title="Stop creating this payment automatically">Stop auto</button>
+              <?php elseif ($manual && $ofEntry['active']): ?>
+                <button type="button" class="btn btn-sm btn-light border" data-bs-toggle="modal" data-bs-target="#rpNextModal"
+                        data-entry="<?= (int)$d['entry_id'] ?>" data-title="<?= h($d['title'] ?? '') ?>" title="Create the next payment of this manual entry">Create next</button>
+              <?php endif; ?>
             </td>
           </tr>
         <?php endforeach; ?>
@@ -539,6 +624,107 @@ body.dark-mode .rp-head{ background:#0f172a; border-color:#475569; }
     </form>
   </div>
 </div>
+<?php // "Stop auto" on a payment Reem created itself: its entry becomes manual; this payment is kept or deleted. ?>
+<div class="modal fade" id="rpStopAutoModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form method="post" action="<?= h($selfUrl) ?>" class="modal-content">
+      <?php csrf_field(); ?>
+      <input type="hidden" name="action" value="stop_auto">
+      <input type="hidden" name="due" id="rpStopDue" value="">
+      <div class="modal-header">
+        <h5 class="modal-title">Stop automatic payments for "<span id="rpStopTitle"></span>"?</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-1">This payment was created automatically: <span class="fw-semibold" id="rpStopWhat"></span>.</p>
+        <p class="fw-semibold">What should happen to it?</p>
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="radio" name="what" value="keep" id="rpStopKeep" checked>
+          <label class="form-check-label fw-semibold" for="rpStopKeep">Keep this payment as a manual entry</label>
+          <div class="small text-muted">The payment stays in the list. You can change its amount and date below. Automatic creation stops.</div>
+          <div class="row g-2 mt-1" id="rpStopFields">
+            <div class="col-6"><label class="form-label small mb-1" for="rpStopAmount">Amount</label><input type="number" step="0.01" min="0.01" name="amount" id="rpStopAmount" class="form-control form-control-sm"></div>
+            <div class="col-6"><label class="form-label small mb-1" for="rpStopDate">Due date</label><input type="date" name="due_date" id="rpStopDate" class="form-control form-control-sm"></div>
+          </div>
+        </div>
+        <div class="form-check" id="rpStopDeleteBox">
+          <input class="form-check-input" type="radio" name="what" value="delete" id="rpStopDelete">
+          <label class="form-check-label fw-semibold" for="rpStopDelete">Delete this payment</label>
+          <div class="small text-muted">The payment is removed from the list. Automatic creation stops.</div>
+        </div>
+        <div class="small text-muted d-none" id="rpStopNoDelete">Money has been received on this payment, so it cannot be deleted here.</div>
+        <hr>
+        <p class="small mb-2">After this, no payment is created by itself for "<span id="rpStopTitle2"></span>". You create each one yourself with "Create next".</p>
+        <p class="small mb-0"><span class="fw-semibold">NB:</span> You can make it automatic again at any time. Open the entry's Edit form and tick "Create the payment automatically every month".</p>
+      </div>
+      <div class="modal-footer align-items-start justify-content-between">
+        <div style="max-width:46%">
+          <button type="button" class="btn btn-light border" data-bs-dismiss="modal">Cancel</button>
+          <div class="small text-muted mt-1">Nothing changes. The payment stays and automatic creation continues.</div>
+        </div>
+        <div class="text-end" style="max-width:46%">
+          <button type="submit" class="btn btn-primary">Stop automatic</button>
+          <div class="small text-muted mt-1">Does what you picked above.</div>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<?php // "Create next" on a manual entry's payment: its next payment, made by hand. ?>
+<div class="modal fade" id="rpNextModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form method="post" action="<?= h($selfUrl) ?>" class="modal-content">
+      <?php csrf_field(); ?>
+      <input type="hidden" name="action" value="create_next">
+      <input type="hidden" name="entry" id="rpNextEntry" value="">
+      <div class="modal-header">
+        <h5 class="modal-title">Create the next payment<span class="d-block small text-muted fw-normal" id="rpNextTitle"></span></h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="row g-2">
+          <div class="col-6"><label class="form-label small fw-semibold mb-1" for="rpNextDate">Due date</label><input type="date" name="date" id="rpNextDate" class="form-control" required></div>
+          <div class="col-6"><label class="form-label small fw-semibold mb-1" for="rpNextAmount">Amount</label><input type="number" step="0.01" min="0.01" name="amount" id="rpNextAmount" class="form-control" placeholder="The entry's amount"></div>
+        </div>
+        <div class="form-text">One payment a month for an entry. Leave the amount empty to use the entry's own amount.</div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-light border" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-success">Create payment</button>
+      </div>
+    </form>
+  </div>
+</div>
+<script>
+document.getElementById('rpStopAutoModal').addEventListener('show.bs.modal', function (e) {
+  var b = e.relatedTarget; if (!b) return;
+  var got = b.getAttribute('data-received') === '1';
+  document.getElementById('rpStopDue').value = b.getAttribute('data-due');
+  document.getElementById('rpStopTitle').textContent = b.getAttribute('data-title');
+  document.getElementById('rpStopTitle2').textContent = b.getAttribute('data-title');
+  document.getElementById('rpStopWhat').textContent = b.getAttribute('data-money') + ', due ' + b.getAttribute('data-date-text');
+  document.getElementById('rpStopAmount').value = b.getAttribute('data-amount');
+  document.getElementById('rpStopDate').value = b.getAttribute('data-date');
+  document.getElementById('rpStopKeep').checked = true;
+  document.getElementById('rpStopDelete').disabled = got;
+  document.getElementById('rpStopDeleteBox').classList.toggle('d-none', got);
+  document.getElementById('rpStopNoDelete').classList.toggle('d-none', !got);
+  document.getElementById('rpStopFields').classList.remove('d-none');
+});
+['rpStopKeep', 'rpStopDelete'].forEach(function (id) {
+  document.getElementById(id).addEventListener('change', function () {
+    document.getElementById('rpStopFields').classList.toggle('d-none', document.getElementById('rpStopDelete').checked);
+  });
+});
+document.getElementById('rpNextModal').addEventListener('show.bs.modal', function (e) {
+  var b = e.relatedTarget; if (!b) return;
+  document.getElementById('rpNextEntry').value = b.getAttribute('data-entry');
+  document.getElementById('rpNextTitle').textContent = b.getAttribute('data-title');
+  document.getElementById('rpNextDate').value = '';
+  document.getElementById('rpNextAmount').value = '';
+});
+</script>
 <script>
 document.getElementById('rpAttachModal').addEventListener('show.bs.modal', function (e) {
   var b = e.relatedTarget;

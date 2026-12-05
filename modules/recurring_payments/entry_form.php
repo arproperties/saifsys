@@ -188,6 +188,14 @@ require __DIR__ . '/includes/rpay_layout_header.php';
         <?php if (!$entry): ?><div class="form-text">Filled in from the income head. Change it if needed.</div><?php endif; ?>
       </div>
 
+      <div class="col-12">
+        <div class="form-check form-switch">
+          <input class="form-check-input" type="checkbox" role="switch" name="auto_create" value="1" id="rpayAuto"<?= $form['auto_create'] ? ' checked' : '' ?>>
+          <label class="form-check-label fw-semibold" for="rpayAuto">Create the payment automatically every month</label>
+          <div class="form-text">Off = manual: nothing is created by itself. You create each payment with "Create now" or "Create next".</div>
+        </div>
+      </div>
+
       <div class="col-md-6">
         <label class="form-label fw-semibold">Building</label>
         <select name="building_id" class="form-select" data-search data-placeholder="Pick a building">
@@ -283,14 +291,6 @@ require __DIR__ . '/includes/rpay_layout_header.php';
         <label class="form-label fw-semibold">Created on</label>
         <input type="date" name="created" class="form-control" value="<?= h($form['created']) ?>"<?= $form['created_locked'] ? ' disabled' : '' ?>>
         <div class="form-text"><?= $form['created_locked'] ? 'The date the entry was created. It does not change when the entry is edited.' : 'No date is recorded for this entry yet. Pick the day it was created, once.' ?></div>
-      </div>
-
-      <div class="col-md-6 d-flex align-items-center">
-        <div class="form-check form-switch mt-md-3">
-          <input class="form-check-input" type="checkbox" role="switch" name="auto_create" value="1" id="rpayAuto"<?= $form['auto_create'] ? ' checked' : '' ?>>
-          <label class="form-check-label fw-semibold" for="rpayAuto">Create the payment automatically</label>
-          <div class="form-text">Off: nothing is created until you press "Create now".</div>
-        </div>
       </div>
 
       <div class="col-12">
