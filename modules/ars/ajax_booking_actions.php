@@ -209,12 +209,24 @@ $arsApplyExtensionEdit = static function (array $entry, array $in) use ($conn, $
                         ->execute([$bookingId, mb_substr($desc, 0, 255), $amounts['net'], $amounts['net'], $r['document_id'] ?? null]);
                 }
             } else {
+                // As the original stay's price correction: the parent is named only once the invoice is fully paid
+                // (on an invoice still owed the adapter would write the parent down as well, and the credit would
+                // count twice), and a mirror charge row brings the booking's own total down with the credit note.
+                $credit = round(-$diff, 2);
                 $r = ars_adapter_create_credit_note($conn, $booking, [
-                    'user_id' => $userId, 'amount_net' => -$diff, 'description' => $desc,
-                    'to_guest_credit' => false, 'parent_document_id' => (int)$doc['id'], 'idempotency_key' => $key,
+                    'user_id' => $userId, 'amount_net' => $credit, 'description' => $desc, 'to_guest_credit' => false,
+                    'parent_document_id' => (float)$doc['balance_due'] < 0.01 ? (int)$doc['id'] : null,
+                    'idempotency_key' => $key,
                 ]);
                 if (empty($r['success'])) {
                     return ['success' => false, 'error' => 'Nothing was changed. ' . ($r['error'] ?? 'Credit note failed')];
+                }
+                if (empty($r['replay'])) {
+                    $split = ars_adapter_vat_split($credit, $booking);
+                    $conn->prepare("INSERT INTO ars_booking_charges
+                        (booking_id, charge_type, description, quantity, unit_price, total, charge_date, financial_document_id)
+                        VALUES (?, 'other', ?, 1, ?, ?, CURDATE(), ?)")
+                        ->execute([$bookingId, mb_substr($desc, 0, 255), -$split['net'], -$split['net'], $r['document_id'] ?? null]);
                 }
             }
             $conn->prepare("UPDATE ars_booking_extension_log SET rate_per_night = ?, amount = ?, note = ? WHERE id = ? AND booking_id = ? AND company_id = ?")
