@@ -16,6 +16,10 @@
  *   GET ?action=health                                -> { ok: true, modules: [...] }
  *   GET ?module=ars&action=checkouts&date=YYYY-MM-DD  -> modules/ars.php
  *
+ * Ledgerly (the books of record) has its own key, LEDGERLY_API_KEY, sent as
+ * `X-Ledgerly-Key`. It opens only `module=finance` and `action=health`, and only
+ * for company=2 (Ain Al Reem).
+ *
  * `?action=checkouts` with no module still means ARS, so a Jarvis that has not been
  * updated yet keeps working.
  */
@@ -25,7 +29,7 @@ declare(strict_types=1);
 define('JARVIS_API', true);
 
 // The modules that have something to answer. Each is modules/<name>.php.
-const JARVIS_MODULES = ['ars', 'realestate', 'hr', 'operations', 'hr_docs', 'legal', 'fleet', 'company_docs', 'maintenance'];
+const JARVIS_MODULES = ['ars', 'realestate', 'hr', 'operations', 'hr_docs', 'legal', 'fleet', 'company_docs', 'maintenance', 'finance'];
 
 require_once __DIR__ . '/../../../includes/db_connect.php';
 
@@ -44,12 +48,19 @@ function jarvis_api_error(string $code, string $message, int $status): void
     jarvis_api_send(['ok' => false, 'error' => ['code' => $code, 'message' => $message]], $status);
 }
 
-$secret = defined('JARVIS_API_KEY') ? (string)JARVIS_API_KEY : '';
-if ($secret === '') {
+// Two keys open this door. Jarvis's (X-Jarvis-Key, JARVIS_API_KEY) opens every module.
+// Ledgerly's (X-Ledgerly-Key, LEDGERLY_API_KEY) opens only module=finance and
+// action=health. A key that is empty or missing in config.php never matches.
+$jarvisSecret = defined('JARVIS_API_KEY') ? (string)JARVIS_API_KEY : '';
+$ledgerlySecret = defined('LEDGERLY_API_KEY') ? (string)LEDGERLY_API_KEY : '';
+if ($jarvisSecret === '' && $ledgerlySecret === '') {
     jarvis_api_error('not_configured', 'JARVIS_API_KEY is not set on this server.', 503);
 }
-$given = (string)($_SERVER['HTTP_X_JARVIS_KEY'] ?? '');
-if ($given === '' || !hash_equals($secret, $given)) {
+$givenJarvis = (string)($_SERVER['HTTP_X_JARVIS_KEY'] ?? '');
+$givenLedgerly = (string)($_SERVER['HTTP_X_LEDGERLY_KEY'] ?? '');
+$isJarvis = $jarvisSecret !== '' && $givenJarvis !== '' && hash_equals($jarvisSecret, $givenJarvis);
+$isLedgerly = !$isJarvis && $ledgerlySecret !== '' && $givenLedgerly !== '' && hash_equals($ledgerlySecret, $givenLedgerly);
+if (!$isJarvis && !$isLedgerly) {
     jarvis_api_error('unauthorized', 'Not authorised.', 401);
 }
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
@@ -59,12 +70,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
 $action = (string)($_GET['action'] ?? '');
 
 if ($action === 'health') {
-    jarvis_api_send(['ok' => true, 'version' => 'v1', 'modules' => JARVIS_MODULES]);
+    jarvis_api_send(['ok' => true, 'version' => 'v1', 'modules' => $isLedgerly ? ['finance'] : JARVIS_MODULES]);
 }
 
 $module = (string)($_GET['module'] ?? '');
 if ($module === '' && $action === 'checkouts') {
     $module = 'ars'; // the old address, from before modules
+}
+if ($isLedgerly && $module !== 'finance') {
+    jarvis_api_error('forbidden', 'The Ledgerly key may read module=finance only.', 403);
+}
+// Ledgerly keeps Ain Al Reem's books only: its key reads company=2 and nothing else,
+// so a leaked key cannot open the other companies (file downloads included).
+const LEDGERLY_COMPANIES = [2];
+if ($isLedgerly && !in_array((int)($_GET['company'] ?? 0), LEDGERLY_COMPANIES, true)) {
+    jarvis_api_error('forbidden', 'The Ledgerly key may read company=2 (Ain Al Reem) only.', 403);
 }
 if (!in_array($module, JARVIS_MODULES, true)) {
     jarvis_api_error('not_found', 'Unknown module. Try module=ars.', 404);
