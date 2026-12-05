@@ -669,6 +669,9 @@ function ars_original_stay_invoiced(PDO $conn, int $companyId, array $booking): 
             WHERE booking_id = ? AND company_id = ?
               AND document_type IN ('original_invoice', 'adjustment_invoice', 'credit_note')
               AND status NOT IN ('draft', 'voided', 'reversed')
+              -- A price correction of a paid extension period (Extend tab) belongs to that period, whose row
+              -- already shows the corrected price: it is not part of the original stay.
+              AND COALESCE(idempotency_key, '') NOT LIKE 'extfix:%'
             ORDER BY id
         ");
         $st->execute([(int)$booking['id'], $companyId]);
