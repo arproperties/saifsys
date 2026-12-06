@@ -312,7 +312,7 @@ foreach ($extensionDocs as $extDoc) {
     ];
 }
 $paymentRows = $hasFinancialDocs
-    ? ars_payment_rows_add_billed_extensions($payments, $extensionLines, $docsNetInvoiced)
+    ? ars_payment_rows_add_billed_extensions($payments, $extensionLines, $docsNetInvoiced, ars_price_correction_docs($financialDocs))
     : $payments;
 $paymentWalk = ars_payment_rows_walk($paymentRows, $stayTotal);
 $paymentBalanceAfter = $paymentWalk['balance_after'];
@@ -473,7 +473,9 @@ $stayListAmount = round($stayListAmount, 2);
 
 // The nightly rate the price field opens on, and the VAT the invoice will add
 // on top of it, so the Extend form can show the guest-facing figure.
-$extDefaultRate = (float)(($booking['rate_override'] ?? null) ?: ($booking['nightly_rate'] ?? 0));
+// It follows the booking's Rate (Stay & guest → Rate → Edit): monthly ÷ 30, or the daily rate.
+require_once __DIR__ . '/includes/ars_booking_rate.php';
+$extDefaultRate = abr_next_night_price($booking);
 $extVatMode = strtolower((string)($booking['vat_mode'] ?? 'exclusive'));
 $extVatRate = (float)($booking['vat_rate'] ?? 5);
 if ($extVatMode === 'none') {
@@ -899,17 +901,18 @@ document.addEventListener('DOMContentLoaded', function () {
                       <?php endif; ?>
                     </div>
                     <?php
-                    // Display-only rate entered on the booking wizard; not part of the booking total.
+                    // The rate the stay is let at; not part of the booking total. The next extension is priced from it.
                     $dispRateType = (string)($booking['display_rate_type'] ?? '');
                     $dispRate = $booking['display_rate'] ?? null;
-                    if ($dispRateType !== '' || $dispRate !== null):
-                        $dispRateParts = array_filter([
-                            ucfirst($dispRateType),
-                            $dispRate !== null ? 'AED ' . number_format((float)$dispRate, 2) : '',
-                        ]);
+                    $abrLast = abr_last_change($conn, $arsCompanyId, $bookingId);
                     ?>
-                    <div class="col-6 col-md-3"><strong class="text-muted d-block small">Rate</strong><?= h(implode(' · ', $dispRateParts)) ?></div>
-                    <?php endif; ?>
+                    <div class="col-6 col-md-3"><strong class="text-muted d-block small">Rate
+                        <?php if (!$isCancelled): ?><button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" data-bs-toggle="modal" data-bs-target="#abrModal">Edit</button><?php endif; ?></strong>
+                        <?= h(abr_label($dispRateType, $dispRate)) ?>
+                        <?php if ($dispRateType === 'monthly' && (float)$dispRate > 0): ?>
+                        <div class="small text-muted">Daily AED <?= number_format(abr_next_night_price($booking), 2) ?> (÷ 30)</div>
+                        <?php endif; ?>
+                    </div>
                     <div class="col-6 col-md-3"><strong class="text-muted d-block small">Created</strong><?= h(date('M j, Y', strtotime($booking['created_at']))) ?></div>
                     <?php if ($revenueJournal): ?>
                     <div class="col-6 col-md-3"><strong class="text-muted d-block small">Revenue journal</strong>
@@ -1158,7 +1161,7 @@ echo $arsWsLifecycleHtml;
                         <tr>
                             <td data-label="Date" class="text-nowrap"><?= $pm['payment_date'] !== '' ? h(date('d M Y', strtotime($pm['payment_date']))) : '&mdash;' ?></td>
                             <td data-label="Method">
-                                <span class="badge bg-secondary">Extension</span>
+                                <span class="badge bg-secondary"><?= h(($pm['line_label'] ?? '') !== '' ? $pm['line_label'] : 'Extension') ?></span>
                                 <?php if ($pm['extended_from'] !== '' && $pm['extended_to'] !== ''): ?>
                                 <small class="text-muted d-block text-nowrap"><?= h(date('d M', strtotime($pm['extended_from']))) ?> &rarr; <?= h(date('d M Y', strtotime($pm['extended_to']))) ?></small>
                                 <?php endif; ?>
@@ -1168,7 +1171,7 @@ echo $arsWsLifecycleHtml;
                             <td data-label="Balance after" class="text-end ars-tabular text-nowrap">
                                 <span class="<?= $pmBalAfter <= 0.009 ? 'text-success' : 'text-danger' ?>">AED <?= number_format($pmBalAfter, 2) ?></span>
                             </td>
-                            <td data-label="Reference">Extension invoice</td>
+                            <td data-label="Reference"><?= ($pm['line_label'] ?? '') !== '' ? 'Price correction of a paid period' : 'Extension invoice' ?></td>
                             <td data-label="Nights" class="text-end ars-tabular text-nowrap"><?= $pm['nights'] > 0 ? (int)$pm['nights'] : '&mdash;' ?></td>
                             <td data-label="GL account">&mdash;</td>
                             <?php if ($pmShowStripe): ?><td data-label="Stripe">&mdash;</td><?php endif; ?>
@@ -2146,6 +2149,91 @@ echo $arsWsLifecycleHtml;
         </div>
     </div>
 </div>
+
+<!-- Rate (Stay & guest): the monthly rent; the next extension is priced at it ÷ 30 a night -->
+<div class="modal fade" id="abrModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header"><h5 class="modal-title">Edit monthly rent</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+            <div class="modal-body">
+                <div id="abrAlert"></div>
+                <div id="abrStep1">
+                    <div class="small mb-3">Now: <strong><?= h(abr_label($dispRateType, $dispRate)) ?></strong></div>
+                    <label class="form-label fw-semibold" for="abrRate">Monthly rent (AED)</label>
+                    <input type="number" step="0.01" min="0" id="abrRate" class="form-control"
+                           value="<?= $dispRateType === 'monthly' && $dispRate !== null ? h(number_format((float)$dispRate, 2, '.', '')) : '' ?>">
+                    <div class="form-text mb-3">Daily will be <strong>AED <span id="abrDaily">—</span></strong> (monthly ÷ 30). The next extension on the Extend tab is priced at this daily rate. Bills already made do not change.</div>
+                    <label class="form-label fw-semibold" for="abrReason">Reason <span class="text-danger">*</span></label>
+                    <textarea id="abrReason" class="form-control" rows="2" maxlength="500" placeholder="Why is the rent changing?"></textarea>
+                </div>
+                <div id="abrStep2" class="d-none">
+                    <div class="alert alert-warning py-2 mb-3" id="abrWhat"></div>
+                    <div class="small mb-1 fw-semibold">Last change of the rent on this booking</div>
+                    <div class="small text-muted" id="abrLast"></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-link" id="abrBack" hidden>Back</button>
+                <button type="button" class="btn btn-ars" id="abrSave">Save</button>
+                <button type="button" class="btn btn-ars" id="abrConfirm" hidden>Confirm</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var $ = function (id) { return document.getElementById(id); };
+  if (!$('abrModal')) return;
+  var esc = function (s) { var d = document.createElement('div'); d.textContent = String(s); return d.innerHTML; };
+  var alertMsg = function (msg) { $('abrAlert').innerHTML = msg ? '<div class="alert alert-danger py-2">' + esc(msg) + '</div>' : ''; };
+  var step = function (n) {
+    $('abrStep1').classList.toggle('d-none', n !== 1);
+    $('abrStep2').classList.toggle('d-none', n !== 2);
+    $('abrSave').hidden = n !== 1; $('abrConfirm').hidden = n !== 2; $('abrBack').hidden = n !== 2;
+  };
+  var daily = function () {
+    var m = parseFloat($('abrRate').value);
+    $('abrDaily').textContent = m > 0 ? (Math.round(m / 30 * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
+  };
+  $('abrRate').addEventListener('input', daily);
+  $('abrModal').addEventListener('show.bs.modal', function () { $('abrReason').value = ''; daily(); alertMsg(''); step(1); });
+  var post = function (confirm) {
+    var meta = document.querySelector('meta[name="ars-csrf"]');
+    var fd = new FormData();
+    fd.append('action', 'set_booking_rate');
+    fd.append('booking_id', String(window.ARS_BOOKING_ID));
+    fd.append('rate', $('abrRate').value);
+    fd.append('reason', $('abrReason').value);
+    if (confirm) fd.append('confirm', '1');
+    fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+    return fetch('ajax_booking_actions.php', { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (r) { return r.json(); });
+  };
+  $('abrBack').addEventListener('click', function () { alertMsg(''); step(1); });
+  $('abrSave').addEventListener('click', function () {
+    if ($('abrReason').value.trim().length < 5) { alertMsg('Write the reason for the change.'); return; }
+    $('abrSave').disabled = true;
+    post(false).then(function (d) {
+      $('abrSave').disabled = false;
+      if (!d.success) { alertMsg(d.error || 'Could not check the change.'); return; }
+      var p = d.preview;
+      $('abrWhat').innerHTML = 'Rent: ' + esc(p.old) + ' → <strong>' + esc(p.new) + '</strong><br>'
+        + 'Daily: <strong>AED ' + esc(p.night) + '</strong> (÷ 30), used for the next extension. Bills already made do not change.<br>'
+        + 'Reason: ' + esc($('abrReason').value.trim());
+      $('abrLast').innerHTML = d.last
+        ? 'By <strong>' + esc(d.last.by) + '</strong> on ' + esc(d.last.at) + ' (' + esc(d.last.change) + ')<br>Reason: “' + esc(d.last.reason) + '”'
+        : 'Not changed before.';
+      alertMsg(''); step(2);
+    }).catch(function () { $('abrSave').disabled = false; alertMsg('Network error'); });
+  });
+  $('abrConfirm').addEventListener('click', function () {
+    $('abrConfirm').disabled = true;
+    post(true).then(function (d) {
+      if (d.success) { window.location.reload(); return; }
+      $('abrConfirm').disabled = false; alertMsg(d.error || 'Could not save.');
+    }).catch(function () { $('abrConfirm').disabled = false; alertMsg('Network error'); });
+  });
+});
+</script>
 
 <!-- Add Payment Modal -->
 <div class="modal fade" id="addPaymentModal" tabindex="-1">

@@ -1448,6 +1448,66 @@ try {
             break;
         }
 
+        case 'set_booking_rate': {
+            // Stay & guest → Rate → Edit: monthly or daily. No invoice changes; the Extend tab's next period opens
+            // on it (monthly ÷ 30 a night). First call: the check plus who changed it last and why; confirm=1 saves.
+            require_once __DIR__ . '/includes/ars_booking_rate.php';
+            abr_ensure_table($conn);
+            $reason = trim((string)($_POST['reason'] ?? ''));
+            if (mb_strlen($reason) < 5) {
+                echo json_encode(['success' => false, 'error' => 'Write the reason for the change (a few words at least).']);
+                break;
+            }
+            $reason = mb_substr($reason, 0, 500);
+            $newType = 'monthly'; // monthly only; the daily rate shown is monthly ÷ 30
+            $raw = trim((string)($_POST['rate'] ?? ''));
+            if ($raw === '' || !is_numeric($raw) || (float)$raw <= 0 || (float)$raw > 10000000) {
+                echo json_encode(['success' => false, 'error' => 'Enter the monthly rent, e.g. 4500.']);
+                break;
+            }
+            $newRate = round((float)$raw, 2);
+            $oldType = (string)($booking['display_rate_type'] ?? '');
+            $oldRate = ($booking['display_rate'] ?? null) !== null ? round((float)$booking['display_rate'], 2) : null;
+            if ($newType === $oldType && $oldRate !== null && abs($newRate - $oldRate) < 0.005) {
+                echo json_encode(['success' => false, 'error' => 'That is the rate already.']);
+                break;
+            }
+            $night = abr_next_night_price(['display_rate_type' => $newType, 'display_rate' => $newRate]);
+            if (empty($_POST['confirm'])) {
+                $last = abr_last_change($conn, $arsCompanyId, $bookingId);
+                echo json_encode(['success' => true, 'preview' => [
+                    'old' => abr_label($oldType, $oldRate), 'new' => abr_label($newType, $newRate),
+                    'night' => number_format($night, 2),
+                ], 'last' => $last ? [
+                    'by' => (string)($last['changed_by_name'] ?? 'Unknown'),
+                    'at' => date('j M Y, H:i', strtotime((string)$last['changed_at'])),
+                    'change' => abr_label($last['old_type'], $last['old_rate']) . ' → ' . abr_label($last['new_type'], $last['new_rate']),
+                    'reason' => (string)$last['reason'],
+                ] : null]);
+                break;
+            }
+            $conn->prepare("UPDATE ars_bookings SET display_rate_type = ?, display_rate = ?, updated_at = NOW() WHERE id = ? AND company_id = ?")
+                 ->execute([$newType, $newRate, $bookingId, $arsCompanyId]);
+            $conn->prepare('INSERT INTO ars_booking_rate_log (company_id, booking_id, old_type, old_rate, new_type, new_rate, reason, changed_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+                ->execute([$arsCompanyId, $bookingId, $oldType !== '' ? $oldType : null, $oldRate, $newType, $newRate, $reason, $userId ?: null]);
+            ars_booking_activity_log($conn, [
+                'company_id' => $arsCompanyId,
+                'booking_id' => $bookingId,
+                'booking_number' => $booking['booking_number'] ?? null,
+                'event_category' => 'operational',
+                'event_type' => 'rate_changed',
+                'title' => 'Rate changed to ' . abr_label($newType, $newRate),
+                'description' => 'Reason: ' . $reason . ' (next extension priced at AED ' . number_format($night, 2) . ' a night)',
+                'previous_value' => abr_label($oldType, $oldRate),
+                'new_value' => abr_label($newType, $newRate),
+                'source' => 'user',
+                'created_by' => $userId,
+            ]);
+            echo json_encode(['success' => true]);
+            break;
+        }
+
         case 'reapply_lifecycle_request':
             $requestId = (int)($_POST['request_id'] ?? 0);
             if ($requestId <= 0) {
