@@ -172,7 +172,64 @@ function ars_payment_rows_walk(array $payments, float $stayTotal): array {
  * $extensions: id, date, total, open, from, to, nights -- one per live
  * extension invoice. Lines carry a negative id so they never collide with a payment.
  */
-function ars_payment_rows_add_billed_extensions(array $payments, array $extensions, float $netInvoiced): array {
+/** One drawn line of the Payments table (an extension invoice, or a price correction with its 'label'). */
+function ars_payment_rows_line(array $ext): array
+{
+    $total = round((float)$ext['total'], 2);
+    return [
+        'id' => -(int)$ext['id'],
+        'is_extension_line' => true,
+        'line_label' => (string)($ext['label'] ?? ''),
+        'payment_date' => (string)($ext['date'] ?? ''),
+        'amount' => 0,
+        'total_amount' => $total,
+        'extended_from' => (string)($ext['from'] ?? ''),
+        'extended_to' => (string)($ext['to'] ?? ''),
+        'nights' => (int)($ext['nights'] ?? 0),
+        'open' => round((float)($ext['open'] ?? $total), 2),
+    ];
+}
+
+/**
+ * The price corrections of paid extension periods (Extend tab → pencil on a billed, paid period): the extra
+ * invoices (plus) and credit notes (minus) whose idempotency key starts "extfix:". $docs need id, document_type,
+ * status, document_date, total_amount, balance_due, idempotency_key.
+ * @return list<array{id:int,date:string,total:float,open:float,label:string}>
+ */
+function ars_price_correction_docs(array $docs): array
+{
+    $out = [];
+    foreach ($docs as $d) {
+        if (strpos((string)($d['idempotency_key'] ?? ''), 'extfix:') !== 0
+            || in_array(strtolower((string)($d['status'] ?? '')), ['draft', 'voided', 'reversed'], true)) {
+            continue;
+        }
+        $credit = ($d['document_type'] ?? '') === 'credit_note';
+        $out[] = [
+            'id' => (int)$d['id'],
+            'date' => substr((string)$d['document_date'], 0, 10),
+            'total' => ($credit ? -1 : 1) * round((float)$d['total_amount'], 2),
+            'open' => $credit ? 0.0 : round((float)$d['balance_due'], 2),
+            'label' => $credit ? 'Price correction (credit note)' : 'Price correction',
+        ];
+    }
+    return $out;
+}
+
+function ars_payment_rows_add_billed_extensions(array $payments, array $extensions, float $netInvoiced, array $corrections = []): array {
+    // Price corrections of a paid extension period (Extend tab; see ars_price_correction_docs()): an extra
+    // invoice is a line like an extension; a credit note is always drawn as a minus line. The credits are
+    // added back to the invoiced total here, so the choice below works on what was charged before them.
+    $creditLines = [];
+    foreach ($corrections as $c) {
+        $t = round((float)($c['total'] ?? 0), 2);
+        if ($t > 0.009) {
+            $extensions[] = $c;
+        } elseif ($t < -0.009) {
+            $creditLines[] = $c;
+            $netInvoiced = round($netInvoiced - $t, 2);
+        }
+    }
     $typedTotal = 0.0;
     $hasUntyped = false;
     foreach ($payments as $pm) {
@@ -185,9 +242,11 @@ function ars_payment_rows_add_billed_extensions(array $payments, array $extensio
     $extensions = array_values(array_filter($extensions, static function (array $ext): bool {
         return round((float)($ext['total'] ?? 0), 2) > 0.009;
     }));
-    if (!$extensions) {
+    if (!$extensions && !$creditLines) {
         return $payments;
     }
+    // Oldest first, so that past the search limit below it is the older lines that are always drawn.
+    usort($extensions, static fn(array $a, array $b): int => [(string)($a['date'] ?? ''), (int)$a['id']] <=> [(string)($b['date'] ?? ''), (int)$b['id']]);
     $extensionTotal = 0.0;
     foreach ($extensions as $ext) {
         $extensionTotal += (float)$ext['total'];
@@ -203,7 +262,16 @@ function ars_payment_rows_add_billed_extensions(array $payments, array $extensio
     // paid extension is the likelier one to have been typed onto its payment.
     // Taking them in date order instead drops the wrong line as soon as the
     // first of two extensions is paid.
-    $count = min(count($extensions), 12);
+    // The search covers the newest 16 lines (a typed total is nearly always a recent bill); any older ones
+    // are always drawn. It used to cover the oldest 12, so a 13th extension was never drawn at all.
+    $limit = 16;
+    $first = max(0, count($extensions) - $limit);
+    $always = 0.0;
+    for ($i = 0; $i < $first; $i++) {
+        $always += (float)$extensions[$i]['total'];
+    }
+    $count = count($extensions) - $first;
+    $room = round($uncovered - $always, 2);
     $bestMask = 0;
     $bestSum = 0.0;
     $bestOpen = 0.0;
@@ -212,11 +280,11 @@ function ars_payment_rows_add_billed_extensions(array $payments, array $extensio
         $open = 0.0;
         for ($i = 0; $i < $count; $i++) {
             if ($mask & (1 << $i)) {
-                $sum += (float)$extensions[$i]['total'];
-                $open += (float)($extensions[$i]['open'] ?? $extensions[$i]['total']);
+                $sum += (float)$extensions[$first + $i]['total'];
+                $open += (float)($extensions[$first + $i]['open'] ?? $extensions[$first + $i]['total']);
             }
         }
-        if ($sum > $uncovered + 0.009) {
+        if ($sum > $room + 0.009) {
             continue;
         }
         if ($sum > $bestSum + 0.009 || (abs($sum - $bestSum) <= 0.009 && $open > $bestOpen + 0.009)) {
@@ -225,23 +293,16 @@ function ars_payment_rows_add_billed_extensions(array $payments, array $extensio
             $bestOpen = $open;
         }
     }
+    $bestSum = round($bestSum + $always, 2);
     $lines = [];
     foreach ($extensions as $i => $ext) {
-        if ($i >= $count || !($bestMask & (1 << $i))) {
+        if ($i >= $first && !($bestMask & (1 << ($i - $first)))) {
             continue;
         }
-        $total = round((float)$ext['total'], 2);
-        $lines[] = [
-            'id' => -(int)$ext['id'],
-            'is_extension_line' => true,
-            'payment_date' => (string)($ext['date'] ?? ''),
-            'amount' => 0,
-            'total_amount' => $total,
-            'extended_from' => (string)($ext['from'] ?? ''),
-            'extended_to' => (string)($ext['to'] ?? ''),
-            'nights' => (int)($ext['nights'] ?? 0),
-            'open' => round((float)($ext['open'] ?? $total), 2),
-        ];
+        $lines[] = ars_payment_rows_line($ext);
+    }
+    foreach ($creditLines as $c) {
+        $lines[] = ars_payment_rows_line($c);
     }
     // A row with no typed total used to take the whole invoiced total, so an
     // extension was counted on it and again on its own line or on the payment
@@ -315,7 +376,7 @@ function ars_booking_balances(PDO $conn, int $companyId, array $rows): array {
     $docsByBooking = [];
     try {
         $stmt = $conn->prepare("
-            SELECT id, booking_id, document_type, status, document_date, total_amount, balance_due
+            SELECT id, booking_id, document_type, status, document_date, total_amount, balance_due, idempotency_key
             FROM ars_financial_documents
             WHERE company_id = ? AND booking_id IN ($in)
         ");
@@ -382,8 +443,9 @@ function ars_booking_balances(PDO $conn, int $companyId, array $rows): array {
                 'open' => (float)$d['balance_due'],
             ];
         }
-        if ($extensions && $out[$bid]['source'] === 'invoices') {
-            $payments = ars_payment_rows_add_billed_extensions($payments, $extensions, $out[$bid]['total']);
+        $corrections = ars_price_correction_docs($docsByBooking[$bid] ?? []);
+        if (($extensions || $corrections) && $out[$bid]['source'] === 'invoices') {
+            $payments = ars_payment_rows_add_billed_extensions($payments, $extensions, $out[$bid]['total'], $corrections);
         }
         $walk = ars_payment_rows_walk($payments, $out[$bid]['total']);
         if ($walk['has_manual_total']) {
