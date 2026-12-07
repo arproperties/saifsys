@@ -16,6 +16,7 @@
  *   POST ?module=ars_booking&action=quote   -> the price saifsys would charge, nothing saved
  *   POST ?module=ars_booking&action=create  -> the booking, created
  *   POST ?module=realestate_renewal&action=quote|start|rent|status|convert -> a lease renewal run from Reem, step by step
+ *   POST ?module=ars_renewal&action=quote|extend|moving_out|overstay -> an ARS stay renewed or ended from Reem
  */
 
 declare(strict_types=1);
@@ -23,7 +24,7 @@ declare(strict_types=1);
 define('JARVIS_ACT', true);
 
 // The modules that can act. Each is modules/<name>.php.
-const JARVIS_ACT_MODULES = ['ars_booking', 'realestate_renewal'];
+const JARVIS_ACT_MODULES = ['ars_booking', 'ars_renewal', 'realestate_renewal'];
 
 require_once __DIR__ . '/../../../includes/db_connect.php';
 

@@ -27,6 +27,9 @@
  *   ?module=ars&action=payments&from=&to=           money received
  *   ?module=ars&action=deposits&status=             security deposits
  *   ?module=ars&action=activity&q=&limit=           the latest booking activity
+ *   ?module=ars&action=renewals&days=&source=       guests whose stay ends within days (1-30, default 7), and
+ *        those still in after it ended (overstaying), each with contact, money, extensions and its rental
+ *        contract's clauses (the contract's own copy, else the standard ones) — for Reem's ARS renewals
  *
  * source is direct (the default), airbnb or all, on every list of bookings. Direct is
  * everything not synced from Airbnb, so the lists are direct unless asked otherwise.
@@ -867,6 +870,81 @@ if ($action === 'unit_rents') {
         'totals' => ars_unit_rent_totals($rows),
         'units' => $rows,
     ]);
+}
+
+// ---------- renewals: stays ending soon, for Reem's ARS renewals ----------
+
+/**
+ * The rental contract of a booking (the newest one that is not cancelled) with its clauses as they
+ * print: its own copy, else the standard clauses switched on. Read only: no table is made here.
+ */
+function jarvis_ars_contract(PDO $conn, int $cid, int $bookingId): ?array
+{
+    return jarvis_ars_try(function () use ($conn, $cid, $bookingId) {
+        $s = $conn->prepare("SELECT * FROM ars_rental_contracts WHERE company_id = ? AND booking_id = ? AND status <> 'cancelled'
+            ORDER BY status = 'final' DESC, id DESC LIMIT 1");
+        $s->execute([$cid, $bookingId]);
+        $c = $s->fetch(PDO::FETCH_ASSOC);
+        if (!$c) {
+            return null;
+        }
+        $clauses = !empty($c['clauses']) ? json_decode((string)$c['clauses'], true) : null;
+        $own = is_array($clauses);
+        if (!$own) {
+            $clauses = jarvis_ars_try(function () use ($conn, $cid) {
+                $s = $conn->prepare("SELECT title_en, body_en FROM ars_contract_clauses WHERE company_id = ? AND is_active = 1
+                    ORDER BY ckey = 'intro' DESC, sort_order, id");
+                $s->execute([$cid]);
+                return $s->fetchAll(PDO::FETCH_ASSOC);
+            }, []);
+        }
+        return [
+            'contract_id' => (int)$c['id'],
+            'status'      => $c['status'],
+            'start_date'  => $c['start_date'],
+            'end_date'    => $c['end_date'],
+            'rent'        => $c['rent'] !== null ? (float)$c['rent'] : null,
+            'terms_of_payment' => $c['terms_of_payment'],
+            'clauses_are' => $own ? 'this contract\'s own' : 'the standard clauses (the contract has no copy of its own yet)',
+            // English only: the Arabic says the same, and Reem writes to the guest in English.
+            'clauses'     => array_values(array_map(fn($x) => ['title' => (string)($x['title_en'] ?? ''), 'text' => (string)($x['body_en'] ?? '')],
+                array_filter($clauses, fn($x) => trim((string)($x['title_en'] ?? '') . (string)($x['body_en'] ?? '')) !== ''))),
+        ];
+    }, null);
+}
+
+if ($action === 'renewals') {
+    // Guests in a unit whose stay ends within `days` days (1-30, default 7), and those still in after
+    // their stay ended (overstay, worst first). Each with its contact, money, extensions and contract.
+    $days = (int)($_GET['days'] ?? 7);
+    if ($days < 1 || $days > 30) {
+        jarvis_api_error('bad_days', 'days must be 1 to 30.', 400);
+    }
+    [$source, $sw] = jarvis_ars_source($conn);
+    $until = jarvis_ars_add_days($today, $days);
+    $rows = jarvis_ars_fetch($conn, $cid, "b.status = 'checked_in' AND b.check_out <= ? AND $sw", [$until], 'b.check_out, bd.name, u.unit_number', 500);
+    $out = ['ending' => [], 'overstaying' => []];
+    foreach ($rows as $r) {
+        $id = (int)$r['id'];
+        $b = jarvis_ars_row($r) + [
+            'guest_email'  => $r['guest_email'],
+            'nightly_rate' => (float)($r['rate_override'] ?? 0) > 0 ? (float)$r['rate_override'] : (float)($r['nightly_rate'] ?? 0),
+            'vat_mode'     => $r['vat_mode'] ?? null,
+            'days_left'    => (int)round((strtotime((string)$r['check_out']) - strtotime($today)) / 86400),
+        ];
+        $b['extensions'] = jarvis_ars_try(function () use ($conn, $cid, $id) {
+            $s = $conn->prepare('SELECT extended_from, extended_to, nights, amount, document_id FROM ars_booking_extension_log
+                WHERE booking_id = ? AND company_id = ? ORDER BY extended_from, id');
+            $s->execute([$id, $cid]);
+            return array_map(fn($e) => ['from' => $e['extended_from'], 'to' => $e['extended_to'], 'nights' => (int)$e['nights'],
+                'amount' => $e['amount'] !== null ? (float)$e['amount'] : null, 'billed' => !empty($e['document_id'])], $s->fetchAll(PDO::FETCH_ASSOC));
+        }, []);
+        $b['contract'] = jarvis_ars_contract($conn, $cid, $id);
+        $out[$b['days_left'] < 0 ? 'overstaying' : 'ending'][] = $b;
+    }
+    jarvis_api_send(['ok' => true, 'date' => $today, 'days' => $days, 'source' => $source,
+        'count' => count($out['ending']), 'ending' => $out['ending'],
+        'overstaying_count' => count($out['overstaying']), 'overstaying' => $out['overstaying']]);
 }
 
 jarvis_api_error('not_found', 'Unknown ARS action.', 404);
