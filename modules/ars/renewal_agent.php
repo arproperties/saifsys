@@ -34,15 +34,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($times < 0 || $times > 5) {
             throw new AraError('Reminders: from 0 to 5 times.');
         }
+        // The boxes show only "every N days, K times". Reem's schedule may be uneven (3, then 2, then 1): when the
+        // boxes still show what they showed, the schedule is sent back as it is; only a change replaces it.
+        $remNow = array_values((array)($now['reminders'] ?? []));
+        $untouched = $every === (int)($remNow[0] ?? 2) && $times === count($remNow);
+        $reminders = $untouched ? $remNow : ($times > 0 ? array_fill(0, $times, $every) : []);
+        // Overstay charges are whole AED in Reem: anything else is refused here, never quietly rounded.
+        $overstay = [];
+        foreach (['overstay_rate' => 'Overstay charge', 'overstay_compensation' => 'Overstay compensation'] as $k => $label) {
+            $v = trim((string)($_POST[$k] ?? ''));
+            if (!preg_match('/^\d{1,6}$/', $v)) {
+                throw new AraError($label . ' must be a whole number of AED, e.g. 300. Nothing was saved.');
+            }
+            $overstay[$k] = (int)$v;
+        }
+        // The screen shows emails only, but Reem may hold a name with each one: an email still on the list keeps the
+        // name Reem has for it (upper/lower case ignored); a new email has none; a removed one goes.
+        $namesByEmail = [];
+        foreach ((array)($now['management'] ?? []) as $p) {
+            $namesByEmail[strtolower(trim((string)($p['email'] ?? '')))] = (string)($p['name'] ?? '');
+        }
+        $accessEmail = trim((string)($_POST['a_email'] ?? ''));
+        $accessNow = (array)($now['access_person'] ?? []);
+        $accessName = strtolower(trim((string)($accessNow['email'] ?? ''))) === strtolower($accessEmail) ? (string)($accessNow['name'] ?? '') : '';
         $r = ara_reem($code, 'PUT', '/settings', ['settings' => [
-            'management' => array_map(static fn($e) => ['name' => '', 'email' => $e], $emails),
-            'access_person' => ['name' => '', 'email' => trim((string)($_POST['a_email'] ?? ''))],
+            'management' => array_map(static fn($e) => ['name' => $namesByEmail[strtolower($e)] ?? '', 'email' => $e], $emails),
+            'access_person' => ['name' => $accessEmail !== '' ? $accessName : '', 'email' => $accessEmail],
             'scan_time' => (string)($_POST['scan_time'] ?? ''),
-            'reminders' => $times > 0 ? array_fill(0, $times, $every) : [],
+            'reminders' => $reminders,
             'then_management' => !empty($_POST['then_management']),
             'weekly_day' => (string)($_POST['weekly_day'] ?? ''),
-            'overstay_rate' => (int)($_POST['overstay_rate'] ?? 0),
-            'overstay_compensation' => (int)($_POST['overstay_compensation'] ?? 0),
+            'overstay_rate' => $overstay['overstay_rate'],
+            'overstay_compensation' => $overstay['overstay_compensation'],
             'skip_units' => preg_split('/\s*,\s*/', trim((string)($_POST['skip_units'] ?? '')), -1, PREG_SPLIT_NO_EMPTY),
             'quiet_days' => array_values((array)($_POST['quiet_days'] ?? [])),
             'quiet_dates' => array_values(array_filter(array_map('trim', (array)($_POST['quiet_dates'] ?? [])), static fn($d) => $d !== '')),
@@ -143,6 +166,9 @@ ars_shell_begin([
                 <label class="form-check-label" for="then_mgmt">then tell management</label>
             </span>
         </div>
+        <?php if (count(array_unique(array_map('intval', $s['reminders']))) > 1): ?>
+        <div class="small text-muted mt-1">Now: <?= h(implode(', then ', array_map(static fn($d, $i) => (int)$d . ($i === 0 ? ' days after asking' : ''), $s['reminders'], array_keys($s['reminders'])))) ?>. Leave the boxes as they are to keep it; change them to replace it with an even schedule.</div>
+        <?php endif; ?>
 
         <label class="form-label fw-semibold mb-1 mt-3 d-block">Weekly summary</label>
         <select class="form-select form-select-sm" style="max-width:180px" name="weekly_day"<?= $dis ?>>
@@ -153,8 +179,8 @@ ars_shell_begin([
 
         <label class="form-label fw-semibold mb-1 mt-3 d-block">Overstay charges</label>
         <div class="d-flex flex-wrap align-items-center gap-2 small">
-            AED <input class="form-control form-control-sm" style="width:90px" type="number" min="0" max="100000" name="overstay_rate" value="<?= (int)$s['overstay_rate'] ?>"<?= $dis ?>> a day
-            + AED <input class="form-control form-control-sm" style="width:90px" type="number" min="0" max="100000" name="overstay_compensation" value="<?= (int)$s['overstay_compensation'] ?>"<?= $dis ?>> a day compensation
+            AED <input class="form-control form-control-sm" style="width:90px" type="number" min="0" max="100000" step="1" name="overstay_rate" value="<?= (int)$s['overstay_rate'] ?>"<?= $dis ?>> a day
+            + AED <input class="form-control form-control-sm" style="width:90px" type="number" min="0" max="100000" step="1" name="overstay_compensation" value="<?= (int)$s['overstay_compensation'] ?>"<?= $dis ?>> a day compensation
         </div>
         <div class="small text-muted">A guest's own contract decides what applies to them.</div>
 
@@ -200,7 +226,7 @@ function araAdd(id) {
         <select class="form-select form-select-sm" name="unit">
             <option value="">All units</option>
             <?php foreach ($hist['units'] as $u): ?>
-            <option value="<?= h($u) ?>"<?= $fUnit === $u ? ' selected' : '' ?>><?= h($u) ?></option>
+            <option value="<?= h($u) ?>"<?= $fUnit === (string)$u ? ' selected' : '' ?>><?= h($u) ?></option>
             <?php endforeach; ?>
         </select>
     </div>

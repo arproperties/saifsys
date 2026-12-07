@@ -42,7 +42,11 @@ function ara_reem(string $code, string $method, string $path, ?array $json = nul
     if (!ara_configured()) {
         throw new AraError('The renewal agent is not connected to Reem yet: ARS_REEM_URL and ARS_REEM_DOOR_KEY are missing from config.php.');
     }
-    $headers = ['X-Saifsys-Key: ' . ARS_REEM_DOOR_KEY, 'X-Saifsys-Employee: ' . $code, 'Accept: application/json'];
+    // Reem knows the person by their HR employee code: without one, say so here rather than ask Reem with a blank.
+    if (trim($code) === '') {
+        throw new AraError('Your saifsys login has no employee record, so Reem cannot tell who you are. Ask HR to link your login to an employee.');
+    }
+    $headers =['X-Saifsys-Key: ' . ARS_REEM_DOOR_KEY, 'X-Saifsys-Employee: ' . $code, 'Accept: application/json'];
     $ch = curl_init(rtrim(ARS_REEM_URL, '/') . ARA_REEM_PATH . $path);
     curl_setopt_array($ch, [
         CURLOPT_CUSTOMREQUEST => $method,

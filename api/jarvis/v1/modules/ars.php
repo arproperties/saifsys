@@ -898,6 +898,11 @@ function jarvis_ars_contract(PDO $conn, int $cid, int $bookingId): ?array
                 return $s->fetchAll(PDO::FETCH_ASSOC);
             }, []);
         }
+        // The clauses hold fields ({{RENT}}, {{END_DATE}}, {{TENANT_NAME}} ...) that the printed contract fills from
+        // the contract's own details: filled the same way here (arc_fill), as plain text, so Reem never quotes a
+        // field in braces to a guest. An empty field reads as the printed contract's blank line.
+        require_once dirname(__DIR__, 4) . '/modules/ars/includes/ars_rental_contract.php';
+        $fill = static fn(string $t): string => html_entity_decode(arc_fill($t, $c), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         return [
             'contract_id' => (int)$c['id'],
             'status'      => $c['status'],
@@ -907,7 +912,7 @@ function jarvis_ars_contract(PDO $conn, int $cid, int $bookingId): ?array
             'terms_of_payment' => $c['terms_of_payment'],
             'clauses_are' => $own ? 'this contract\'s own' : 'the standard clauses (the contract has no copy of its own yet)',
             // English only: the Arabic says the same, and Reem writes to the guest in English.
-            'clauses'     => array_values(array_map(fn($x) => ['title' => (string)($x['title_en'] ?? ''), 'text' => (string)($x['body_en'] ?? '')],
+            'clauses'     => array_values(array_map(fn($x) => ['title' => $fill((string)($x['title_en'] ?? '')), 'text' => $fill((string)($x['body_en'] ?? ''))],
                 array_filter($clauses, fn($x) => trim((string)($x['title_en'] ?? '') . (string)($x['body_en'] ?? '')) !== ''))),
         ];
     }, null);
