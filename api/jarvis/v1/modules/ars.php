@@ -929,11 +929,12 @@ if ($action === 'renewals') {
     $until = jarvis_ars_add_days($today, $days);
     $rows = jarvis_ars_fetch($conn, $cid, "b.status = 'checked_in' AND b.check_out <= ? AND $sw", [$until], 'b.check_out, bd.name, u.unit_number', 500);
     $out = ['ending' => [], 'overstaying' => []];
+    require_once dirname(__DIR__, 4) . '/modules/ars/includes/ars_booking_rate.php';
     foreach ($rows as $r) {
         $id = (int)$r['id'];
         $b = jarvis_ars_row($r) + [
             'guest_email'  => $r['guest_email'],
-            'nightly_rate' => (float)($r['rate_override'] ?? 0) > 0 ? (float)$r['rate_override'] : (float)($r['nightly_rate'] ?? 0),
+            'nightly_rate' => abr_next_night_price($r), // the price the Extend tab opens on: the Rate, else the nightly rate
             'vat_mode'     => $r['vat_mode'] ?? null,
             'days_left'    => (int)round((strtotime((string)$r['check_out']) - strtotime($today)) / 86400),
         ];

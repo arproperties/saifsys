@@ -140,7 +140,9 @@ function jarvis_rn_extension(PDO $conn, array $in): array
     $rate = $in['rate_per_night'] ?? null;
     $amount = $in['amount'] ?? null;
     if (($rate === null || $rate === '') && ($amount === null || $amount === '')) {
-        $rate = (float)($b['rate_override'] ?? 0) > 0 ? (float)$b['rate_override'] : (float)($b['nightly_rate'] ?? 0); // the stay's own rate
+        // The price the Extend tab opens on: the booking's Rate (monthly / 30, weekly / 7, daily), else its nightly rate.
+        require_once dirname(__DIR__, 4) . '/modules/ars/includes/ars_booking_rate.php';
+        $rate = abr_next_night_price($b);
     }
     $e = ars_extension_entry_from_post([
         'extended_from' => $from, 'extended_to' => $to,
@@ -154,13 +156,42 @@ function jarvis_rn_extension(PDO $conn, array $in): array
         jarvis_rn_fail('no_price', 'The extension needs a price: give rate_per_night or amount (the stay has no nightly rate).');
     }
     // VAT for this extension only, chosen on the card: inclusive (the amount includes VAT), exclusive (VAT on top) or
-    // none. Not given: the booking's own setting. The booking itself is not changed.
+    // none. Not given: the booking's own setting. The booking itself is not changed. The Extend tab, and every later
+    // edit of the period, reads the row's amount the booking's way, so a different choice is turned into the booking's
+    // terms here: the row then says exactly what the invoice says (e.g. 1,000 + VAT on an inclusive booking is saved
+    // as 1,050 incl. VAT). VAT or no VAT cannot be switched that way: refused.
     $vatMode = strtolower(trim((string)($in['vat_mode'] ?? '')));
     if ($vatMode !== '') {
         if (!in_array($vatMode, ['inclusive', 'exclusive', 'none'], true)) {
             jarvis_rn_fail('bad_vat_mode', 'vat_mode must be inclusive, exclusive or none.');
         }
-        $b['vat_mode'] = $vatMode;
+        $own = strtolower((string)($b['vat_mode'] ?? '')) ?: 'exclusive';
+        if ((float)($b['vat_rate'] ?? 5) <= 0) {
+            $own = 'none';
+        }
+        if (($own === 'none') !== ($vatMode === 'none')) {
+            jarvis_rn_fail('vat_mode_not_possible', $own === 'none'
+                ? 'This booking is billed without VAT, so its extension cannot add VAT. Change the booking\'s VAT in saifsys first, or choose No VAT.'
+                : 'This booking is billed with VAT, so its extension cannot be without VAT. Choose VAT included or VAT on top.', 409);
+        }
+        if ($vatMode !== $own) {
+            require_once dirname(__DIR__, 4) . '/modules/ars/includes/ars_financial_adapter_phase2d.php';
+            $want = ars_adapter_vat_split((float)$e['amount'], ['vat_mode' => $vatMode] + $b); // what the guest is to pay
+            if ($own === 'inclusive') {
+                $amount = $want['total'];
+            } else { // the price before VAT that comes to the same total, cent for cent
+                $amount = $want['net'];
+                foreach ([0, 0.01, -0.01] as $step) {
+                    if (abs(ars_adapter_vat_split($want['net'] + $step, $b)['total'] - $want['total']) < 0.001) {
+                        $amount = round($want['net'] + $step, 2);
+                        break;
+                    }
+                }
+            }
+            $e['amount'] = $amount;
+            $e['rate'] = $e['nights'] > 0 ? round($amount / $e['nights'], 2) : $e['rate'];
+        }
+        $b['vat_choice'] = $vatMode; // shown on the quote; the invoice and the row follow the booking's own VAT mode
     }
     return [$e, $b];
 }
@@ -172,7 +203,7 @@ function jarvis_rn_vat(array $e, array $b): array
     $mode = strtolower((string)($b['vat_mode'] ?? 'exclusive'));
     $split = ars_adapter_vat_split((float)$e['amount'], $b);
     return [
-        'vat_mode' => $mode,
+        'vat_mode' => (string)($b['vat_choice'] ?? $mode),
         'vat_rate' => $mode === 'none' ? 0.0 : (float)($b['vat_rate'] ?? 5),
         'net' => (float)$split['net'],
         'vat' => (float)$split['vat'],
@@ -240,6 +271,25 @@ if ($action === 'extend') {
     $done = false;
     try {
         $conn->prepare('SELECT id FROM ars_bookings WHERE id = ? FOR UPDATE')->execute([(int)$pre['id']]);
+        // Reem's own number for this approval: the same number always makes the same invoice, so a retry cannot bill twice.
+        $requestId = preg_replace('/[^A-Za-z0-9:_-]/', '', mb_substr((string)($in['request_id'] ?? ''), 0, 80));
+        // Already done (the answer was lost on the way back, and Reem asks again): answer with what was done then,
+        // so Reem can finish the case. Nothing is recorded or billed again.
+        if ($requestId !== '') {
+            $prev = ars_adapter_find_by_idempotency($conn, (int)$pre['company_id'], 'invoice:extension:' . (int)$pre['id'] . ':reem:' . $requestId);
+            if ($prev !== null) {
+                $conn->rollBack();
+                $done = true;
+                $now = jarvis_rn_booking($conn, (int)$pre['id']);
+                jarvis_api_send(['ok' => true, 'extended' => [
+                    'already_done' => true,
+                    'invoice_number' => $prev['document_number'] ?? null,
+                    'total' => isset($prev['total_amount']) ? (float)$prev['total_amount'] : null,
+                    'check_out' => (string)$now['check_out'],
+                    'warning' => null,
+                ]]);
+            }
+        }
         [$e, $b] = jarvis_rn_extension($conn, $in); // read again under the lock
         $cid = (int)$b['company_id'];
         // The person approved what the guest pays (expected_total, VAT included). Older callers send the amount
@@ -275,8 +325,6 @@ if ($action === 'extend') {
         }
         $ref = mb_substr(trim((string)($in['payment_reference'] ?? '')), 0, 100);
         $note = trim(($e['note'] ?? '') . ($ref !== '' ? ' · payment ref ' . $ref : '') . ' · through Reem');
-        // Reem's own number for this approval: the same number always makes the same invoice, so a retry cannot bill twice.
-        $requestId = preg_replace('/[^A-Za-z0-9:_-]/', '', mb_substr((string)($in['request_id'] ?? ''), 0, 80));
 
         // Leading " · " cut as whole characters (/u): a byte-wise ltrim() would split £ © ° « ± (they share the first
         // byte of "·") and the database would refuse the broken text.
@@ -301,6 +349,11 @@ if ($action === 'extend') {
         }
         if (!empty($r['replay'])) {
             // This approval was billed before (same request number): nothing new is recorded.
+            if (empty($r['document_number']) && !empty($r['document_id'])) {
+                $dn = $conn->prepare('SELECT document_number FROM ars_financial_documents WHERE id = ?');
+                $dn->execute([(int)$r['document_id']]);
+                $r['document_number'] = $dn->fetchColumn() ?: null;
+            }
             jarvis_rn_fail('already_billed', 'This approval was already billed (' . ($r['document_number'] ?? 'invoice') . '). Nothing was changed.', 409,
                 ['invoice_number' => $r['document_number'] ?? null]);
         }
