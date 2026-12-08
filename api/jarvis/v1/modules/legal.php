@@ -28,7 +28,19 @@
  *        them). Test leases are left out, as on saifsys's own Leases page: a building named
  *        "... test building ..." or a lease number starting TESTDEV-.
  *
- * Left out on purpose: ID, passport and visa numbers, bank account details, documents.
+ *   ?module=legal&action=lease_documents&id=123
+ *        the papers on the lease's Documents tab, as saifsys's own page lists them: what was
+ *        uploaded on the lease (contract, Ejari, passport, Emirates ID, visa, cheque copies,
+ *        ...), the tenant's own papers still current on their earlier lease, and the signed
+ *        contract scans the tenant uploaded in the portal. Details only, never the files.
+ *
+ *   ?module=legal&action=lease_document_file&lease_id=123&id=456   (or id=tscan_7 for a portal scan)
+ *        one of those files itself, for Reem to open or read; 404 when it is not on that
+ *        lease's list or its path leaves uploads/.
+ *
+ * Left out of lease: ID, passport and visa numbers, bank account details. The papers
+ * themselves are behind lease_documents (Francis, 2026-12-08: everyone who reads leases
+ * in Reem may open them).
  * Money comes from modules/realestate/includes/lease_financial_summary_service.php and
  * the deposit from security_deposit_helper.php, so the figures are the screens' figures.
  */
@@ -41,6 +53,7 @@ if (!defined('JARVIS_API')) {
 }
 
 require_once __DIR__ . '/../../../../modules/realestate/includes/lease_financial_summary_service.php';
+require_once __DIR__ . '/../../../../modules/realestate/includes/document_watch_helper.php';
 
 $today = (new DateTime('now', new DateTimeZone('Asia/Dubai')))->format('Y-m-d');
 
@@ -438,6 +451,134 @@ if ($action === 'at_risk') {
     }
     usort($out, static fn($a, $b) => [$b['bounced'] > 0, $b['overdue'] + $b['bounced_amount']] <=> [$a['bounced'] > 0, $a['overdue'] + $a['bounced_amount']]);
     jarvis_api_send(['ok' => true, 'days' => $days, 'leases' => $out]);
+}
+
+// ---------- lease_documents: the Documents tab ----------
+
+/**
+ * Every paper on a lease's Documents tab, the same list modules/realestate/ajax_get_documents.php
+ * gives the page: the lease's own uploads, the tenant's papers still current on their other
+ * lease (carried over on a renewal), and the tenant's signed contract scans from the portal.
+ * Each with `path`, kept here only to serve the file; it is taken out before sending.
+ */
+function jarvis_legal_lease_documents(PDO $conn, int $leaseId): ?array
+{
+    $st = $conn->prepare("SELECT id, company_id FROM re_leases WHERE id = ?");
+    $st->execute([$leaseId]);
+    $lease = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$lease) {
+        return null;
+    }
+    $companyId = (int)$lease['company_id'];
+    $out = [];
+    $add = static function (array $d, string $id, ?string $from = null) use (&$out): void {
+        $type = trim((string)($d['document_type_name'] ?? '')) !== ''
+            ? (string)$d['document_type_name']
+            : ucwords(str_replace('_', ' ', (string)($d['document_type'] ?? 'other')));
+        $out[] = [
+            'id' => $id,
+            'type' => $type,
+            'name' => (string)($d['document_name'] ?? ''),
+            'file_name' => (string)($d['file_name'] ?? ''),
+            'size' => (int)($d['file_size'] ?? 0),
+            'mime' => (string)($d['mime_type'] ?? ''),
+            'uploaded_at' => $d['created_at'] ?? null,
+            'uploaded_by' => (string)($d['uploaded_by_name'] ?? ''),
+            'expires' => !empty($d['expiry_date']) ? substr((string)$d['expiry_date'], 0, 10) : null,
+            'from_lease' => $from,
+            'path' => (string)($d['file_path'] ?? ''),
+        ];
+    };
+
+    foreach (jarvis_legal_all($conn, "
+        SELECT d.*, u.username AS uploaded_by_name, dt.document_type_name
+        FROM re_documents d
+        LEFT JOIN user u ON u.id = d.uploaded_by
+        LEFT JOIN re_document_types dt ON dt.id = d.document_type_id
+        WHERE d.company_id = ? AND d.related_type = 'lease' AND d.related_id = ?", [$companyId, $leaseId]) as $d) {
+        $add($d, (string)(int)$d['id']);
+    }
+
+    // The tenant's own papers (Emirates ID, visa, passport) often sit on the lease before a
+    // renewal only; saifsys's page shows them here while they are still the current copy.
+    try {
+        $personTypes = re_doc_sql_list(RE_DOC_PERSON_TYPES);
+        foreach (jarvis_legal_all($conn, "
+            SELECT d.*, u.username AS uploaded_by_name, dt.document_type_name, ol.lease_number AS from_lease_number
+            FROM re_documents d
+            JOIN re_leases ol ON ol.id = d.related_id AND d.related_type = 'lease'
+            JOIN re_leases cur ON cur.id = ? AND cur.company_id = d.company_id
+                 AND cur.status IN (" . re_doc_sql_list(RE_DOC_WATCH_LEASE_STATUSES) . ")
+            LEFT JOIN user u ON u.id = d.uploaded_by
+            LEFT JOIN re_document_types dt ON dt.id = d.document_type_id
+            WHERE d.company_id = ? AND ol.tenant_id = cur.tenant_id AND ol.id <> cur.id AND ol.deleted_at IS NULL
+              AND d.document_type IN ({$personTypes}) AND " . re_doc_watched_sql('d'), [$leaseId, $companyId]) as $d) {
+            $add($d, (string)(int)$d['id'], (string)($d['from_lease_number'] ?? ''));
+        }
+    } catch (Throwable $e) {
+        // an older saifsys without the watch columns: the lease's own papers are enough
+    }
+
+    if (jarvis_legal_has($conn, 're_tenancy_contract_tenant_uploads')) {
+        foreach (jarvis_legal_all($conn, "
+            SELECT id, stored_path AS file_path, original_filename AS file_name, file_size, mime_type, uploaded_at AS created_at
+            FROM re_tenancy_contract_tenant_uploads
+            WHERE company_id = ? AND lease_id = ? AND superseded_at IS NULL", [$companyId, $leaseId]) as $d) {
+            $d['document_type_name'] = 'Tenant signed tenancy scan';
+            $d['uploaded_by_name'] = 'Tenant (portal)';
+            $add($d, 'tscan_' . (int)$d['id']);
+        }
+    }
+
+    usort($out, static fn($a, $b) => strcmp((string)$b['uploaded_at'], (string)$a['uploaded_at']));
+    return $out;
+}
+
+/** The file on disk for a stored path, only when it is under uploads/ (as documents_file.php). */
+function jarvis_legal_upload_file(string $appRoot, string $path): ?string
+{
+    $rel = ltrim($path, '/');
+    $uploads = realpath($appRoot . '/uploads');
+    foreach ([$appRoot . '/' . $rel, $appRoot . '/modules/realestate/' . $rel] as $candidate) {
+        $real = realpath($candidate);
+        if ($real && $uploads && is_file($real) && strpos($real, $uploads . DIRECTORY_SEPARATOR) === 0) {
+            return $real;
+        }
+    }
+    return null;
+}
+
+if ($action === 'lease_documents') {
+    $docs = jarvis_legal_lease_documents($conn, (int)($_GET['id'] ?? 0));
+    if ($docs === null) {
+        jarvis_api_error('not_found', 'No lease with that id in saifsys.', 404);
+    }
+    jarvis_api_send(['ok' => true, 'documents' => array_map(static function (array $d): array {
+        $d['has_file'] = $d['path'] !== '';
+        unset($d['path']);
+        return $d;
+    }, $docs)]);
+}
+
+if ($action === 'lease_document_file') {
+    $want = (string)($_GET['id'] ?? '');
+    $hit = null;
+    foreach (jarvis_legal_lease_documents($conn, (int)($_GET['lease_id'] ?? 0)) ?? [] as $d) {
+        if ($d['id'] === $want) {
+            $hit = $d;
+            break;
+        }
+    }
+    $file = $hit && $hit['path'] !== '' ? jarvis_legal_upload_file(dirname(__DIR__, 4), $hit['path']) : null;
+    if ($file === null) {
+        jarvis_api_error('not_found', 'That document has no file.', 404);
+    }
+    $type = $hit['mime'] ?: ((new finfo(FILEINFO_MIME_TYPE))->file($file) ?: 'application/octet-stream');
+    header('Content-Type: ' . $type);
+    header('Content-Length: ' . filesize($file));
+    header('Content-Disposition: attachment; filename="' . rawurlencode($hit['file_name'] ?: basename($file)) . '"');
+    readfile($file);
+    exit;
 }
 
 jarvis_api_error('not_found', 'Unknown Legal action.', 404);
