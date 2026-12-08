@@ -248,7 +248,7 @@ if (!function_exists('ars_shell_nav_items')) {
                 'label' => 'Settings',
                 'icon' => 'settings',
                 'href' => 'settings.php',
-                'active' => $is(['settings.php', 'pricing.php', 'document_branding.php', 'airbnb_sync.php']),
+                'active' => $is(['settings.php', 'pricing.php', 'document_branding.php', 'airbnb_sync.php', 'renewal_agent.php']),
                 'visible' => true,
                 'children' => [
                     [
@@ -278,6 +278,13 @@ if (!function_exists('ars_shell_nav_items')) {
                         'icon' => 'refresh-cw',
                         'href' => 'airbnb_sync.php',
                         'active' => $is(['airbnb_sync.php']),
+                    ],
+                    [
+                        'id' => 'set-renewal-agent',
+                        'label' => 'Renewal Agent',
+                        'icon' => 'refresh-cw',
+                        'href' => 'renewal_agent.php',
+                        'active' => $is(['renewal_agent.php']),
                     ],
                 ],
             ];

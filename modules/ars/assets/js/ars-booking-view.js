@@ -1445,6 +1445,47 @@
       });
   }
 
+  // A stay split over back-to-back bookings: move the earlier booking's deposit here (or back)
+  function depositCarry(action, data, question) {
+    if (!window.confirm(question)) return;
+    ajaxPost(action, data)
+      .then(function (d) {
+        if (d.success) location.reload();
+        else showAlert(d.error || 'Failed', 'danger');
+      })
+      .catch(function () {
+        showAlert('Network error', 'danger');
+      });
+  }
+
+  function carryOverDeposit(fromBookingId, question) {
+    depositCarry('carry_over_deposit', { from_booking_id: fromBookingId }, question);
+  }
+
+  function undoDepositCarryOver(question) {
+    depositCarry('undo_deposit_carry_over', {}, question);
+  }
+
+  // One deposit recorded on two bookings of a stay: mark which one is the duplicate
+  function markDepositDuplicate(duplicateBookingId, keepBookingId, received, question) {
+    var reason = '';
+    if (received) {
+      reason = window.prompt(question, '');
+      if (reason === null) return;
+      if (!reason.trim()) { showAlert('Enter the reason to cancel a received deposit.', 'danger'); return; }
+    } else if (!window.confirm(question)) {
+      return;
+    }
+    ajaxPost('mark_deposit_duplicate', { duplicate_booking_id: duplicateBookingId, keep_booking_id: keepBookingId, reason: reason })
+      .then(function (d) {
+        if (d.success) location.reload();
+        else showAlert(d.error || 'Failed', 'danger');
+      })
+      .catch(function () {
+        showAlert('Network error', 'danger');
+      });
+  }
+
   function reviewLifecycleRequest(requestId, action) {
     if (action === 'reapply_lifecycle_request') {
       if (!window.confirm('Apply this approved request to the booking (dates, pricing, balance)?')) return;
@@ -2854,6 +2895,9 @@
   window.refundDeposit = refundDeposit;
   window.settleDeposit = settleDeposit;
   window.saveSecurityDeposit = saveSecurityDeposit;
+  window.carryOverDeposit = carryOverDeposit;
+  window.undoDepositCarryOver = undoDepositCarryOver;
+  window.markDepositDuplicate = markDepositDuplicate;
   window.reviewLifecycleRequest = reviewLifecycleRequest;
   window.saveInternalNote = saveInternalNote;
   window.showAlert = showAlert;

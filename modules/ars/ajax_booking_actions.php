@@ -599,7 +599,7 @@ try {
             // An open Move-Out is finished first (settlement, signed report, ...)
             require_once __DIR__ . '/includes/ars_move_process.php';
             if (amp_ready($conn) && amp_process_on($conn, $arsCompanyId, $booking, 'out') && ($ampOut = amp_record($conn, $arsCompanyId, $bookingId, 'out')) && $ampOut['status'] !== 'completed') {
-                echo json_encode(['success' => false, 'error' => 'Finish the Move-Out first (inspection report, damages, deposit settlement), then complete it.', 'move_out_url' => 'move_out_view.php?booking_id=' . $bookingId]);
+                echo json_encode(['success' => false, 'error' => 'Finish the Move-Out first (inspection report, damages and charges), then complete it.', 'move_out_url' => 'move_out_view.php?booking_id=' . $bookingId]);
                 exit;
             }
             $conn->prepare("UPDATE ars_bookings SET status = 'completed', updated_at = NOW() WHERE id = ? AND company_id = ?")
@@ -1006,6 +1006,88 @@ try {
                 'created_by' => $userId,
             ]);
             echo json_encode(['success' => true]);
+            break;
+
+        case 'carry_over_deposit':
+        case 'undo_deposit_carry_over':
+            // A stay split over back-to-back bookings: the deposit moves to the booking that
+            // continues it (or back again). Nothing is posted; the amount stays on the deposit account.
+            require_once __DIR__ . '/includes/ars_deposit.php';
+            $carryUndo = $action === 'undo_deposit_carry_over';
+            try {
+                $moved = $carryUndo
+                    ? ars_deposit_carry_undo($conn, $booking, $userId)
+                    : ars_deposit_carry_over($conn, $booking, (int)($_POST['from_booking_id'] ?? 0), $userId);
+            } catch (Throwable $e) {
+                echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+                exit;
+            }
+            $carryWhat = 'AED ' . number_format($moved['amount'], 2) . ' (' . ($moved['status'] === 'received' ? 'received' : 'pending') . ')';
+            $carryIds = $conn->prepare("SELECT id, booking_number FROM ars_bookings WHERE company_id = ? AND booking_number IN (?, ?)");
+            $carryIds->execute([$arsCompanyId, $moved['from_number'], $moved['to_number']]);
+            foreach ($carryIds->fetchAll(PDO::FETCH_ASSOC) ?: [] as $cb) {
+                $isSource = (string)$cb['booking_number'] === $moved['from_number'];
+                ars_booking_activity_log($conn, [
+                    'company_id' => $arsCompanyId,
+                    'booking_id' => (int)$cb['id'],
+                    'booking_number' => $cb['booking_number'],
+                    'event_category' => 'financial',
+                    'event_type' => $carryUndo ? 'deposit_carry_over_undone' : 'deposit_carried_over',
+                    'title' => $carryUndo ? 'Security deposit carry-over undone' : 'Security deposit carried over',
+                    'description' => $carryWhat . ($isSource ? ' moved to ' . $moved['to_number'] : ' moved from ' . $moved['from_number']) . '. No money posted.',
+                    'previous_value' => $moved['from_number'],
+                    'new_value' => $moved['to_number'],
+                    'created_by' => $userId,
+                ]);
+            }
+            echo json_encode(['success' => true, 'message' => $carryUndo
+                ? 'Deposit ' . $carryWhat . ' put back on ' . $moved['to_number'] . '.'
+                : 'Deposit ' . $carryWhat . ' carried over from ' . $moved['from_number'] . '.']);
+            break;
+
+        case 'mark_deposit_duplicate':
+            // One deposit recorded on two bookings of the same stay: the duplicate is removed
+            // (pending) or cancelled by reversing its receipt journal (received; Owner / Admin)
+            require_once __DIR__ . '/includes/ars_deposit.php';
+            $dupBookingId = (int)($_POST['duplicate_booking_id'] ?? 0);
+            $keepBookingId = (int)($_POST['keep_booking_id'] ?? 0);
+            if (!in_array($bookingId, [$dupBookingId, $keepBookingId], true) || $dupBookingId === $keepBookingId) {
+                echo json_encode(['success' => false, 'error' => 'Choose which of the two deposits is the duplicate.']);
+                exit;
+            }
+            $dupStmt = $conn->prepare("SELECT * FROM ars_bookings WHERE id = ? AND company_id = ?");
+            $dupStmt->execute([$dupBookingId, $arsCompanyId]);
+            $dupBooking = $dupStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$dupBooking) {
+                echo json_encode(['success' => false, 'error' => 'Booking not found']);
+                exit;
+            }
+            try {
+                $dupDone = ars_deposit_mark_duplicate($conn, $dupBooking, $keepBookingId, trim((string)($_POST['reason'] ?? '')), $userId);
+            } catch (Throwable $e) {
+                echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+                exit;
+            }
+            $dupWhat = 'AED ' . number_format($dupDone['amount'], 2) . ' (' . ($dupDone['status'] === 'received' ? 'received' : 'pending') . ')';
+            $dupTail = ($dupDone['reversal_number'] ? ' Receipt ' . $dupDone['journal_number'] . ' reversed by ' . $dupDone['reversal_number'] . '.' : ' No money posted.')
+                . (trim((string)($_POST['reason'] ?? '')) !== '' ? ' Reason: ' . trim((string)$_POST['reason']) : '');
+            foreach ([[$dupBookingId, $dupDone['dup_number'], true], [$keepBookingId, $dupDone['keep_number'], false]] as [$logId, $logNo, $isDup]) {
+                ars_booking_activity_log($conn, [
+                    'company_id' => $arsCompanyId,
+                    'booking_id' => $logId,
+                    'booking_number' => $logNo,
+                    'event_category' => 'financial',
+                    'event_type' => 'deposit_marked_duplicate',
+                    'title' => $isDup ? 'Security deposit marked as duplicate' : 'Duplicate security deposit removed from ' . $dupDone['dup_number'],
+                    'description' => ($isDup
+                        ? $dupWhat . ' marked as a duplicate of the deposit on ' . $dupDone['keep_number'] . ' and ' . ($dupDone['status'] === 'received' ? 'cancelled.' : 'removed.')
+                        : 'The deposit of ' . $dupWhat . ' on ' . $dupDone['dup_number'] . ' was a duplicate of the one on this booking.') . $dupTail,
+                    'previous_value' => number_format($dupDone['amount'], 2, '.', ''),
+                    'new_value' => '0.00',
+                    'created_by' => $userId,
+                ]);
+            }
+            echo json_encode(['success' => true, 'message' => 'Deposit ' . $dupWhat . ' on ' . $dupDone['dup_number'] . ' marked as duplicate.']);
             break;
 
         case 'receive_deposit':

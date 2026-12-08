@@ -2,8 +2,8 @@
 /**
  * ARS Move-Out for one booking (GET booking_id): Inspection Schedule -> Final
  * Inspection -> Key Return (checks the guest out) -> Inspection Report -> Damages &
- * Charges -> Deposit Settlement (breakdown; Accounts settles it) -> Completed
- * (the booking is completed).
+ * Charges -> Completed (the booking is completed) -> Deposit Settlement (breakdown;
+ * Accounts settles it), which follows the completed move-out.
  */
 if (session_status() !== PHP_SESSION_ACTIVE) {
     session_start();
@@ -53,7 +53,7 @@ echo amp_page_css();
             <?php if (in_array($b['status'], ['pending', 'confirmed'], true)): ?><a class="btn btn-outline-primary btn-sm" href="move_in_view.php?booking_id=<?= $bookingId ?>"><i class="bi bi-box-arrow-in-right"></i> Go to Move-In</a><?php endif; ?>
         <?php else: ?>
             <h5 class="mb-1">Start the move-out</h5>
-            <p class="text-muted">Inspection schedule, final inspection, key return (the guest is checked out), inspection report, damages &amp; charges and the deposit settlement.</p>
+            <p class="text-muted">Inspection schedule, final inspection, key return (the guest is checked out), inspection report and damages &amp; charges. The deposit settlement follows once the move-out is completed.</p>
             <?php $rule = amp_rule($conn, $arsCompanyId, $b); if (!$rule['on']): ?>
             <div class="alert alert-info py-2 small"><i class="bi bi-info-circle"></i> Short stay: <?= (int)$rule['nights'] ?> night<?= $rule['nights'] == 1 ? '' : 's' ?>, under the <?= (int)$rule['min'] ?> nights that need the Move-Out process. Use <strong>Check Out</strong> on the booking, or start the process anyway.</div>
             <a class="btn btn-outline-secondary" href="booking_view.php?id=<?= $bookingId ?>"><i class="bi bi-arrow-left"></i> Back to booking (check out)</a>
@@ -74,7 +74,8 @@ echo amp_page_css();
     $removed = amp_charges($conn, (int)$mo['id'], true);
     $fig = amp_figures($conn, $b, $mo);
     $inspected = $st['done'][2];
-    $flags = [true, $st['done'][1], $st['done'][2], $st['done'][3], $st['done'][4], $st['done'][5], $st['done'][6], $isDone];
+    // Milestones: 1 to 5 close the move-out (6); the deposit settlement (7) follows it
+    $flags = [true, $st['done'][1], $st['done'][2], $st['done'][3], $st['done'][4], $st['done'][5], $isDone, $settled];
     $current = array_search(false, $flags, true);
     $state = static fn(int $n) => $flags[$n] ? 'done' : ($n === $current ? 'current' : 'todo');
     $items = [
@@ -83,9 +84,9 @@ echo amp_page_css();
         ['label' => 'Final Inspection', 'icon' => 'bi-clipboard-check', 'state' => $state(2), 'sub' => ''],
         ['label' => 'Key Return', 'icon' => 'bi-key', 'state' => $state(3), 'optional' => true, 'sub' => $ks['missing'] ? implode(', ', $ks['missing']) . ' missing' : ''],
         ['label' => 'Inspection Report', 'icon' => 'bi-file-earmark-text', 'state' => $state(4), 'optional' => true, 'sub' => $st['signed'] ? 'Signed copy uploaded' : ''],
-        ['label' => 'Damages & Charges', 'icon' => 'bi-exclamation-triangle', 'state' => $state(5), 'optional' => $st['done'][5], 'sub' => $dmg ? count($dmg) . ' damage(s)' : ''],
-        ['label' => 'Deposit Settlement', 'icon' => 'bi-shield-check', 'state' => $state(6), 'sub' => ''],
-        ['label' => 'Completed', 'icon' => 'bi-house-door', 'state' => $state(7), 'sub' => ''],
+        ['label' => 'Damages & Charges', 'icon' => 'bi-exclamation-triangle', 'state' => $state(5), 'optional' => $st['done'][5] || $isDone, 'sub' => $dmg ? count($dmg) . ' damage(s)' : ''],
+        ['label' => 'Completed', 'icon' => 'bi-house-door', 'state' => $state(6), 'sub' => $isDone && !empty($mo['completed_at']) ? date('M d', strtotime($mo['completed_at'])) : ''],
+        ['label' => 'Deposit Settlement', 'icon' => 'bi-shield-check', 'state' => $state(7), 'sub' => $isDone && !$settled ? 'Pending' : ''],
     ];
     $heads = [
         ['bi-flag', 'Move-Out Process Initiated', 'Booking, guest and stay details.'],
@@ -94,11 +95,11 @@ echo amp_page_css();
         ['bi-key', 'Key Return', 'Check back the keys and cards handed over at move-in. Confirming checks the guest out.'],
         ['bi-file-earmark-text', 'Inspection Report', 'The guest signs the move-out inspection report: on screen (Digital Sign), on paper (upload the scan) or by email.'],
         ['bi-exclamation-triangle', 'Damages & Charges', 'Damages found and the standard move-out charges, with their amounts.'],
-        ['bi-shield-check', 'Deposit Settlement', 'The deposit against the damages and charges. Accounts settles it; mark it complete here.'],
-        ['bi-house-door', 'Completed', 'Close the move-out and the booking.'],
+        ['bi-house-door', 'Completed', 'Close the move-out and the booking. The deposit settlement follows.'],
+        ['bi-shield-check', 'Deposit Settlement', 'After the move-out is completed: the deposit against the damages and charges. Accounts settles it; mark it complete here.'],
     ];
     $hints = [1 => 'Schedule the inspection to continue', 2 => 'Complete the final inspection to continue',
-        5 => 'Enter an amount for every damage and charge (0 if none) to continue', 6 => 'Mark the deposit settlement as complete to continue'];
+        5 => 'Enter an amount for every damage and charge (0 if none) to continue', 6 => 'Complete the move-out to continue'];
     $selected = $current === false ? 7 : (int)$current;
     // ?ms=N opens an earlier step (e.g. Process Initiated right after starting)
     if (isset($_GET['ms']) && ctype_digit((string)$_GET['ms']) && (int)$_GET['ms'] <= $selected) {
@@ -109,10 +110,11 @@ echo amp_page_css();
     foreach ($heads as $i => [$icon, $title, $text]) {
         echo re_milestone_head($i, count($heads), $icon, $title, $text, $items[$i]['state'], $reach, $hints[$i] ?? 'Finish this step to continue');
     }
-    $dmgEditable = !$isDone && !$settled;
+    // After completion only Owner / Admin / ARS core staff correct the amounts, until the settlement is marked complete
+    $dmgEditable = !$settled && (!$isDone || $canManage);
 ?>
     <!-- 0 Summary -->
-    <div class="amp-card" data-ms="0 7"><div class="amp-h"><span><i class="bi bi-info-circle me-1"></i>Summary</span><?= re_move_ui_pill($isDone ? 'Completed' : 'In progress', $isDone ? 'success' : 'primary') ?></div>
+    <div class="amp-card" data-ms="0 6"><div class="amp-h"><span><i class="bi bi-info-circle me-1"></i>Summary</span><?= re_move_ui_pill($isDone ? ($settled ? 'Completed' : 'Completed · deposit settlement pending') : 'In progress', $isDone ? ($settled ? 'success' : 'warning') : 'primary') ?></div>
         <div class="amp-b"><div class="amp-facts mb-3">
             <span><span class="k">Initiated</span><?= h(date('d M Y H:i', strtotime($mo['created_at']))) ?></span>
             <span><span class="k">Planned check-out</span><?= h(date('d M Y', strtotime($b['check_out']))) ?></span>
@@ -238,11 +240,12 @@ echo amp_page_css();
             <form class="d-flex gap-2 mt-3" onsubmit="event.preventDefault(); ampPostReload('charges_add', {type: 'out', name: this.cname.value});">
                 <input type="text" name="cname" maxlength="100" class="form-control form-control-sm" placeholder="Add a charge for this move-out only, e.g. Extra cleaning" required>
                 <button class="btn btn-sm btn-outline-secondary text-nowrap" type="submit"><i class="bi bi-plus"></i> Add</button></form>
-        <?php elseif ($settled): ?><div class="form-text mt-2"><i class="bi bi-lock"></i> Locked: the deposit settlement is marked complete.</div><?php endif; ?>
+        <?php elseif ($settled): ?><div class="form-text mt-2"><i class="bi bi-lock"></i> Locked: the deposit settlement is marked complete.</div>
+        <?php elseif ($isDone): ?><div class="form-text mt-2"><i class="bi bi-lock"></i> Locked: the move-out is completed. Owner, Admin or ARS core staff can still correct it until the deposit settlement is marked complete.</div><?php endif; ?>
     </div></div>
 
-    <!-- 6 Deposit settlement -->
-    <div class="amp-card" data-ms="6"><div class="amp-h"><span><i class="bi bi-shield-check me-1"></i>Deposit Settlement</span><?= re_move_ui_pill($settled ? 'Complete' : 'Pending', $settled ? 'success' : 'warning') ?></div><div class="amp-b">
+    <!-- 7 Deposit settlement (after the move-out is completed) -->
+    <div class="amp-card" data-ms="7"><div class="amp-h"><span><i class="bi bi-shield-check me-1"></i>Deposit Settlement</span><?= re_move_ui_pill($settled ? 'Complete' : 'Pending', $settled ? 'success' : 'warning') ?></div><div class="amp-b">
         <table class="amp-stmt mb-2">
             <tr><td>Security deposit</td><td><?= $m2($fig['deposit']) ?></td></tr>
             <tr><td>Deposit held now <span class="small text-muted">(<?= h(ucwords(str_replace('_', ' ', $fig['deposit_status']))) ?>)</span></td><td><?= $m2($fig['held']) ?></td></tr>
@@ -257,6 +260,10 @@ echo amp_page_css();
             <tr class="total"><td>Refund due to the guest</td><td><?= $m2($fig['refund']) ?> AED</td></tr>
             <?php if ($fig['payable'] > 0): ?><tr class="excess"><td>Payable by the guest (not covered by the deposit)</td><td><?= $m2($fig['payable']) ?> AED</td></tr><?php endif; ?>
         </table>
+        <?php if ($fig['held'] <= 0 && ($carrySrc = ars_deposit_carry_source($conn, $b))): ?>
+            <div class="alert alert-warning small py-2"><i class="bi bi-exclamation-triangle"></i> This stay continues from <strong><?= h($carrySrc['booking_number']) ?></strong>, which has a deposit of <?= $m2($carrySrc['deposit_amount']) ?> AED (<?= $carrySrc['deposit_status'] === 'received' ? 'received' : 'pending' ?>). It is not counted here.
+                <a href="booking_view.php?id=<?= $bookingId ?>#security-deposit">Carry it over on this booking's Deposit tab</a> to settle it in this move-out.</div>
+        <?php endif; ?>
         <?php $setUrl = 'move_form.php?booking_id=' . $bookingId . '&kind=settlement'; ?>
         <div class="amp-row"><span class="amp-n">1</span><div class="flex-grow-1">
             <div class="fw-semibold">Send the settlement statement to Accounts</div>
@@ -269,12 +276,12 @@ echo amp_page_css();
             <?php if ($settled): ?>
                 <div class="alert alert-success d-flex justify-content-between align-items-start flex-wrap gap-2 mb-0"><div><i class="bi bi-check-circle-fill"></i> Settlement complete · <?= h(date('d M Y H:i', strtotime($mo['settlement_completed_at']))) ?>
                     <?php if (!empty($mo['settlement_note'])): ?><div class="small mt-1"><?= h($mo['settlement_note']) ?></div><?php endif; ?></div>
-                    <?php if ($canManage && !$isDone): ?><button type="button" class="btn btn-sm btn-outline-secondary" onclick="const r = prompt('Reopen the deposit settlement? Damages and charges can be changed again.\n\nReason:'); if (r !== null) ampPostReload('settlement_reopen', {type: 'out', note: r});"><i class="bi bi-arrow-counterclockwise"></i> Reopen</button><?php endif; ?></div>
-            <?php elseif (!$inspected): ?>
-                <div class="alert alert-warning py-2 mb-0">Complete the final inspection first.</div>
+                    <?php if ($canManage): ?><button type="button" class="btn btn-sm btn-outline-secondary" onclick="const r = prompt('Reopen the deposit settlement? Damages and charges can be changed again.\n\nReason:'); if (r !== null) ampPostReload('settlement_reopen', {type: 'out', note: r});"><i class="bi bi-arrow-counterclockwise"></i> Reopen</button><?php endif; ?></div>
+            <?php elseif (!$isDone): ?>
+                <div class="alert alert-warning py-2 mb-0">Complete the move-out first. The deposit settlement follows it.</div>
             <?php elseif ($fig['pending']): ?>
                 <div class="alert alert-warning py-2 mb-0"><i class="bi bi-exclamation-triangle"></i> <?= (int)$fig['pending'] ?> damage(s) / charge(s) still need an amount (Damages &amp; Charges).</div>
-            <?php elseif (!$isDone): ?>
+            <?php else: ?>
                 <form class="d-flex gap-2 flex-wrap" onsubmit="event.preventDefault(); if (confirm('Mark the deposit settlement as complete? Damages and charges are locked after this.')) ampPostReload('settlement_complete', {type: 'out', note: this.note.value});">
                     <input type="text" name="note" class="form-control form-control-sm" style="max-width:420px" maxlength="500" placeholder="Note (optional), e.g. Refund paid by Accounts, ref 1234">
                     <button type="submit" class="btn btn-sm btn-success"><i class="bi bi-check2-circle"></i> Mark Settlement as Complete</button></form>
@@ -282,10 +289,10 @@ echo amp_page_css();
         </div></div>
     </div></div>
 
-    <!-- 7 Completed -->
-    <div class="amp-card" data-ms="7"><div class="amp-b">
+    <!-- 6 Completed -->
+    <div class="amp-card" data-ms="6"><div class="amp-b">
         <div class="rmm-finish-list">
-            <?php foreach ([1 => 'Inspection Schedule', 2 => 'Final Inspection', 3 => 'Key Return', 4 => 'Inspection Report (signed)', 5 => 'Damages & Charges', 6 => 'Deposit Settlement'] as $n => $label): $ok = $st['done'][$n]; ?>
+            <?php foreach ([1 => 'Inspection Schedule', 2 => 'Final Inspection', 3 => 'Key Return', 4 => 'Inspection Report (signed)', 5 => 'Damages & Charges'] as $n => $label): $ok = $st['done'][$n]; ?>
                 <a href="#step-<?= $n ?>" class="rmm-finish-row <?= $ok ? 'ok' : '' ?>" onclick="event.preventDefault(); rmmSelect(<?= $n ?>); window.scrollTo({top: 0, behavior: 'smooth'});">
                     <i class="bi <?= $ok ? 'bi-check-circle-fill' : 'bi-circle' ?>"></i><span><?= h($label) ?></span><i class="bi bi-chevron-right ms-auto"></i></a>
             <?php endforeach; ?>
@@ -293,9 +300,15 @@ echo amp_page_css();
         <?php if ($isDone): ?>
             <div class="alert alert-success mt-3 mb-0"><i class="bi bi-check-circle"></i> Move-out completed <?= h(date('d M Y H:i', strtotime($mo['completed_at']))) ?>.
                 <?php if ($b['status'] === 'checked_out'): ?><button type="button" class="btn btn-sm btn-outline-success ms-2" onclick="this.disabled = true; ampBooking('complete').then(ampReload).catch(e => { this.disabled = false; alert(e.message); })">Mark booking completed</button><?php endif; ?></div>
+            <?php if ($settled): ?>
+                <div class="alert alert-success mt-2 mb-0"><i class="bi bi-shield-check"></i> Deposit settlement complete <?= h(date('d M Y H:i', strtotime($mo['settlement_completed_at']))) ?>.</div>
+            <?php else: ?>
+                <div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2 mb-0"><div><i class="bi bi-shield-exclamation"></i> Next: the deposit settlement is still pending.</div>
+                    <button type="button" class="btn btn-sm btn-warning" onclick="rmmSelect(7); window.scrollTo({top: 0, behavior: 'smooth'});"><i class="bi bi-arrow-right"></i> Open Deposit Settlement</button></div>
+            <?php endif; ?>
         <?php else: ?>
             <button class="btn btn-success btn-lg w-100 mt-3" id="ampCompleteOut" <?= $st['ready_to_complete'] && $b['status'] === 'checked_out' ? '' : 'disabled' ?>><i class="bi bi-check-circle"></i> Complete Move-Out</button>
-            <div class="form-text text-center">Available when every step is done. The booking is marked completed.</div>
+            <div class="form-text text-center">Available when steps 1 to 5 are done. The booking is marked completed; the deposit settlement follows.</div>
         <?php endif; ?>
     </div></div>
 <?php endif; ?>
@@ -355,7 +368,7 @@ function ampSaveAmounts(btn) {
     });
     const done = document.getElementById('ampCompleteOut');
     if (done) done.addEventListener('click', () => {
-        if (!confirm('Complete the move-out and mark the booking completed?')) return;
+        if (!confirm('Complete the move-out and mark the booking completed? The deposit settlement is done afterwards.')) return;
         done.disabled = true;
         ampPost('complete', {}).then(r => {
             if (!r.success) { done.disabled = false; return; }

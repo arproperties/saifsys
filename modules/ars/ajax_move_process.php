@@ -48,7 +48,15 @@ try {
     if (!$rec) {
         $reply(false, 'Start the ' . ($type === 'out' ? 'move-out' : 'move-in') . ' first.');
     }
-    if ($rec['status'] !== 'in_progress') {
+    // A completed move-out stays open for its deposit settlement; until that is marked
+    // complete, Owner / Admin / ARS core staff can still correct the damages and charges
+    $amountActions = ['damage_add', 'damage_cost', 'damage_delete', 'charges_save', 'charges_add', 'charges_remove', 'charges_restore'];
+    $afterDone = $type === 'out' && $rec['status'] === 'completed'
+        && (in_array($action, ['settlement_complete', 'settlement_reopen'], true) || in_array($action, $amountActions, true));
+    if ($afterDone && in_array($action, $amountActions, true) && !amp_can_manage($conn)) {
+        $reply(false, 'The move-out is completed: only Owner, Admin or ARS core staff can change the damages and charges.');
+    }
+    if ($rec['status'] !== 'in_progress' && !$afterDone) {
         $reply(false, 'This ' . ($type === 'out' ? 'move-out' : 'move-in') . ' is ' . $rec['status'] . '.');
     }
     $recId = (int)$rec['id'];
@@ -486,6 +494,9 @@ try {
             case 'settlement_complete':
                 if ($settled) {
                     $reply(false, 'Already marked complete.');
+                }
+                if ($rec['status'] !== 'completed') {
+                    $reply(false, 'Complete the move-out first. The deposit settlement follows it.');
                 }
                 if (!$st['done'][2]) {
                     $reply(false, 'Complete the final inspection first.');

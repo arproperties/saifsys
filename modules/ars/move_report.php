@@ -101,6 +101,8 @@ $inspections = ars_move_inspection_summary($conn, $arsCompanyId, array_column($a
 // Move-In / Move-Out process per booking: "bookingId:in|out" => status (cancelled ones left out)
 require_once __DIR__ . '/includes/ars_move_process.php';
 $processes = [];
+// Completed move-outs whose deposit settlement is still open (it follows the move-out): bookingId => true
+$depositOpen = [];
 // Process rule: stays of at least N nights, or units set to always use it; shorter stays check in / out on the booking
 $ruleMin = amp_ready($conn) ? amp_min_nights($conn, $arsCompanyId) : 30;
 $ruleUnits = amp_ready($conn) ? amp_forced_units($conn, $arsCompanyId) : [];
@@ -109,10 +111,13 @@ if ($allRows && amp_ready($conn)) {
     $ids = array_values(array_unique(array_map('intval', array_column($allRows, 'id'))));
     $ph = implode(',', array_fill(0, count($ids), '?'));
     foreach (['in' => 'ars_move_ins', 'out' => 'ars_move_outs'] as $pt => $ptable) {
-        $ps = $conn->prepare("SELECT booking_id, status FROM $ptable WHERE company_id = ? AND status <> 'cancelled' AND booking_id IN ($ph) ORDER BY id");
+        $ps = $conn->prepare("SELECT booking_id, status" . ($pt === 'out' ? ', settlement_completed_at' : '') . " FROM $ptable WHERE company_id = ? AND status <> 'cancelled' AND booking_id IN ($ph) ORDER BY id");
         $ps->execute(array_merge([$arsCompanyId], $ids));
         foreach ($ps->fetchAll(PDO::FETCH_ASSOC) ?: [] as $p) {
             $processes[$p['booking_id'] . ':' . $pt] = $p['status'];
+            if ($pt === 'out') {
+                $depositOpen[(int)$p['booking_id']] = $p['status'] === 'completed' && empty($p['settlement_completed_at']);
+            }
         }
     }
 }
@@ -382,6 +387,7 @@ ars_shell_begin([
                 <td data-label="Inspection" class="text-nowrap">
                     <?php if ($proc): ?>
                         <a class="badge text-decoration-none <?= $proc === 'completed' ? 'bg-success' : 'bg-warning text-dark' ?>" href="<?= h($inspUrl) ?>"><?= $proc === 'completed' ? 'Completed' : 'In progress' ?></a>
+                        <?php if ($r['move_type'] === 'out' && !empty($depositOpen[(int)$r['id']])): ?><a class="badge text-decoration-none bg-warning text-dark" href="move_out_view.php?booking_id=<?= (int)$r['id'] ?>#step-7" title="The move-out is completed; the deposit settlement is not marked complete yet">Deposit pending</a><?php endif; ?>
                     <?php elseif (($r['move_type'] === 'in' && in_array($r['status'], ['pending', 'confirmed'], true)) || ($r['move_type'] === 'out' && $r['status'] === 'checked_in')): ?>
                         <?php if ($ruleOn($r)): ?>
                         <a class="btn btn-sm btn-ars-outline py-0" href="<?= h($inspUrl) ?>"><i class="bi bi-play-circle me-1"></i>Start</a>
