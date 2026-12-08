@@ -6,6 +6,7 @@ require_once __DIR__ . '/includes/ars_helpers.php';
 require_once __DIR__ . '/includes/ars_permissions.php';
 require_once __DIR__ . '/includes/ars_shell.php';
 require_once __DIR__ . '/includes/ars_ds.php';
+require_once __DIR__ . '/includes/ars_unit_attachments.php';
 
 $arsCompanyId = arsPageAuth($conn);
 $brand = getBrandSettings($conn);
@@ -75,6 +76,14 @@ try {
     $stmt->execute([$unitId]);
     $photos = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {}
+
+// Load documents (private files kept on the unit; never shown on the public listing)
+$unitDocs = [];
+try {
+    $unitDocs = ars_unit_attachments_list($conn, $arsCompanyId, $unitId);
+} catch (Throwable $e) {
+    error_log('[ARS unit documents] ' . $e->getMessage());
+}
 
 $amenitiesList = $unit['amenities_json'] ? json_decode($unit['amenities_json'], true) : [];
 $amenitiesStr = is_array($amenitiesList) ? implode(', ', $amenitiesList) : '';
@@ -180,6 +189,36 @@ ars_shell_begin([
                 </div>
             </div>
         </div>
+
+        <div class="ars-card mt-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-folder2-open me-2"></i>Documents</span>
+                <label class="btn btn-ars btn-sm mb-0" for="docUpload"><i class="bi bi-plus-lg me-1"></i>Upload</label>
+                <input type="file" id="docUpload" accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.doc,.docx,.xls,.xlsx,.txt" multiple style="display:none">
+            </div>
+            <div class="card-body">
+                <?php if (empty($unitDocs)): ?>
+                <p class="text-muted text-center py-3 mb-0">No documents uploaded yet.</p>
+                <?php endif; ?>
+                <?php foreach ($unitDocs as $d):
+                    $docUrl = 'unit_document_view.php?unit_id=' . (int)$unitId . '&attachment_id=' . (int)$d['id'];
+                    $docMeta = ars_unit_attachment_size_label((int)$d['file_size'])
+                        . ' · ' . date('d M Y', strtotime((string)$d['created_at']))
+                        . (!empty($d['uploaded_by_name']) ? ' · ' . $d['uploaded_by_name'] : '');
+                ?>
+                <div class="d-flex align-items-center gap-2 py-2 border-bottom">
+                    <i class="bi <?= h(ars_unit_attachment_icon((string)$d['original_name'])) ?> fs-4 text-muted"></i>
+                    <div class="flex-grow-1" style="min-width:0">
+                        <a href="<?= h($docUrl) ?>" target="_blank" rel="noopener" class="d-block text-truncate fw-semibold"><?= h($d['original_name']) ?></a>
+                        <div class="small text-muted text-truncate"><?= h($docMeta) ?></div>
+                    </div>
+                    <a class="btn btn-sm btn-light" href="<?= h($docUrl . '&disposition=attachment') ?>" title="Download"><i class="bi bi-download"></i></a>
+                    <button type="button" class="btn btn-sm btn-danger" onclick="docDelete(<?= (int)$d['id'] ?>)" title="Delete"><i class="bi bi-trash"></i></button>
+                </div>
+                <?php endforeach; ?>
+                <div class="small text-muted mt-2">PDF, image, Word, Excel or text, up to 10 MB each. Staff only; not shown on the listing.</div>
+            </div>
+        </div>
     </div>
 </div>
 
@@ -213,6 +252,38 @@ function photoAction(action, photoId) {
     fetch('ajax_photo_upload.php', { method: 'POST', body: fd })
         .then(r => r.json())
         .then(d => { if (d.success) location.reload(); else alert(d.error || 'Action failed'); })
+        .catch(e => alert('Error'));
+}
+
+document.getElementById('docUpload').addEventListener('change', function() {
+    const files = this.files;
+    if (!files.length) return;
+    const fd = new FormData();
+    fd.append('action', 'upload');
+    fd.append('_csrf', window.ARS_CSRF || '');
+    fd.append('unit_id', unitId);
+    for (let i = 0; i < files.length; i++) fd.append('documents[]', files[i]);
+    fetch('ajax_unit_documents.php', { method: 'POST', body: fd })
+        .then(r => r.json())
+        .then(d => {
+            if (!d.success) { alert(d.error || 'Upload failed'); return; }
+            if (d.errors && d.errors.length) alert('Not uploaded:\\n' + d.errors.join('\\n'));
+            location.reload();
+        })
+        .catch(e => alert('Upload error'));
+    this.value = '';
+});
+
+function docDelete(docId) {
+    if (!confirm('Delete this document?')) return;
+    const fd = new FormData();
+    fd.append('action', 'delete');
+    fd.append('_csrf', window.ARS_CSRF || '');
+    fd.append('attachment_id', docId);
+    fd.append('unit_id', unitId);
+    fetch('ajax_unit_documents.php', { method: 'POST', body: fd })
+        .then(r => r.json())
+        .then(d => { if (d.success) location.reload(); else alert(d.error || 'Delete failed'); })
         .catch(e => alert('Error'));
 }
 </script>
