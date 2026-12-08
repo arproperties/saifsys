@@ -433,14 +433,18 @@ function ars_deposit_carry_source(PDO $conn, array $booking): ?array {
     return null;
 }
 
-/** Deposit ledger rows (received / refund / forfeit) of a booking; empty before the ledger existed. */
+/**
+ * Live deposit ledger rows (received / refund / forfeit) of a booking; empty before the
+ * ledger existed. A cancelled receipt (status 'reversed', e.g. a duplicate) is history:
+ * it stays on its booking and does not stand in the way of a later deposit.
+ */
 function ars_deposit_ledger_rows(PDO $conn, int $companyId, int $bookingId): array {
     try {
         $chk = $conn->query("SHOW TABLES LIKE 'ars_security_deposits'");
         if (!$chk || !$chk->fetchColumn()) {
             return [];
         }
-        $st = $conn->prepare("SELECT * FROM ars_security_deposits WHERE company_id = ? AND booking_id = ? ORDER BY id");
+        $st = $conn->prepare("SELECT * FROM ars_security_deposits WHERE company_id = ? AND booking_id = ? AND status <> 'reversed' ORDER BY id");
         $st->execute([$companyId, $bookingId]);
         return $st->fetchAll(PDO::FETCH_ASSOC) ?: [];
     } catch (Throwable $e) {
@@ -469,7 +473,7 @@ function ars_deposit_move(PDO $conn, array $from, array $to, string $note): void
             SET booking_id = ?,
                 idempotency_key = CASE WHEN idempotency_key = ? THEN ? ELSE idempotency_key END,
                 notes = CONCAT_WS('\n', NULLIF(notes, ''), ?)
-            WHERE company_id = ? AND booking_id = ?
+            WHERE company_id = ? AND booking_id = ? AND status <> 'reversed'
         ")->execute([$toId, 'deposit:received:' . $fromId, 'deposit:received:' . $toId, $note, $companyId, $fromId]);
     }
     $conn->prepare("
