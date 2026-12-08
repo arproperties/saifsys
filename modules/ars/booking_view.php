@@ -615,6 +615,9 @@ if ($booking['status'] === 'pending') {
           <?php endif; ?>
           <?php if ($ampOut || ($ampOutOn && $booking['status'] === 'checked_in')): ?>
             <a class="text-decoration-none" href="move_out_view.php?booking_id=<?= (int)$booking['id'] ?>"><i class="bi bi-box-arrow-right me-1"></i>Move-out: <span class="fw-semibold"><?= h($ampLabel($ampOut)) ?></span></a>
+            <?php if ($ampOut && $ampOut['status'] === 'completed' && empty($ampOut['settlement_completed_at'])): ?>
+            <a class="text-decoration-none text-warning-emphasis" href="move_out_view.php?booking_id=<?= (int)$booking['id'] ?>#step-7"><i class="bi bi-shield-exclamation me-1"></i>Deposit settlement: <span class="fw-semibold">Pending</span></a>
+            <?php endif; ?>
           <?php endif; ?>
         </div>
       </div>
@@ -1356,6 +1359,97 @@ echo $arsWsLifecycleHtml;
                         </button>
                     </div>
                 </div>
+                <?php endif; ?>
+                <?php
+                // A stay split over back-to-back bookings: the deposit can be carried over from the earlier booking
+                $fmtDepDay = static fn($d) => $d ? date('d M Y', strtotime((string)$d)) : '';
+                $depNumOf = static function (int $id) use ($conn, $arsCompanyId): ?string {
+                    if ($id <= 0) {
+                        return null;
+                    }
+                    $s = $conn->prepare("SELECT booking_number FROM ars_bookings WHERE id = ? AND company_id = ?");
+                    $s->execute([$id, $arsCompanyId]);
+                    return ($n = $s->fetchColumn()) !== false ? (string)$n : null;
+                };
+                $depCarrySrc = !in_array($booking['status'], ['cancelled', 'expired'], true) ? ars_deposit_carry_source($conn, $booking) : null;
+                $depCarriedFromId = (int)($booking['deposit_carried_from_booking_id'] ?? 0);
+                $depCarriedToId = (int)($booking['deposit_carried_to_booking_id'] ?? 0);
+                $depCarriedFromNo = $depositStatus !== 'none' ? $depNumOf($depCarriedFromId) : null;
+                $depCarriedToNo = $depositStatus === 'none' ? $depNumOf($depCarriedToId) : null;
+                $depCarryUndo = $depCarriedFromNo ? ars_deposit_carry_undo_target($conn, $booking) : null;
+                ?>
+                <?php if ($depCarrySrc): ?>
+                <?php $srcReceived = $depCarrySrc['deposit_status'] === 'received'; ?>
+                <div class="border rounded p-3 mb-3 d-flex flex-wrap justify-content-between align-items-center gap-2" id="depositCarryBox" style="background:#fbf8ef">
+                    <div>
+                        <div class="fw-semibold"><i class="bi bi-arrow-right-circle me-1"></i>This stay continues from <a href="booking_view.php?id=<?= (int)$depCarrySrc['id'] ?>#security-deposit" class="text-decoration-none"><?= h($depCarrySrc['booking_number']) ?></a>
+                            <span class="fw-normal text-muted">(<?= h($fmtDepDay($depCarrySrc['check_in'])) ?> → <?= h($fmtDepDay($depCarrySrc['check_out'])) ?>)</span></div>
+                        <div class="small">Its deposit: <strong>AED <?= number_format((float)$depCarrySrc['deposit_amount'], 2) ?></strong> ·
+                            <?php if ($srcReceived): ?>Received<?= $depCarrySrc['deposit_received_date'] ? ' ' . h($fmtDepDay($depCarrySrc['deposit_received_date'])) : '' ?><?= $depCarrySrc['deposit_payment_method'] ? ' · ' . h(ucwords(str_replace('_', ' ', (string)$depCarrySrc['deposit_payment_method']))) : '' ?>
+                            <?php else: ?>Pending (not received)<?php endif; ?></div>
+                        <div class="small text-muted">Carrying it over moves it to this booking. No refund and no new receipt are posted.</div>
+                    </div>
+                    <button type="button" class="btn btn-ars btn-sm" onclick="carryOverDeposit(<?= (int)$depCarrySrc['id'] ?>, <?= h(json_encode('Carry the deposit of AED ' . number_format((float)$depCarrySrc['deposit_amount'], 2) . ' (' . ($srcReceived ? 'received' : 'pending') . ') over from ' . $depCarrySrc['booking_number'] . ' to this booking?' . ($depositStatus === 'pending' ? "\n\nIt replaces the pending deposit of AED " . number_format($depositAmount, 2) . ' on this booking.' : ''))) ?>)">
+                        <i class="bi bi-box-arrow-in-right me-1"></i>Carry over to this booking
+                    </button>
+                </div>
+                <?php endif; ?>
+                <?php if ($depCarriedFromNo): ?>
+                <div class="alert alert-info py-2 small d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <span><i class="bi bi-arrow-right-circle me-1"></i>Carried over from <a href="booking_view.php?id=<?= $depCarriedFromId ?>#security-deposit"><?= h($depCarriedFromNo) ?></a>, the earlier booking of this stay.</span>
+                    <?php if ($depCarryUndo): ?><button type="button" class="btn btn-sm btn-outline-secondary" onclick="undoDepositCarryOver(<?= h(json_encode('Put the deposit back on ' . $depCarriedFromNo . '?')) ?>)"><i class="bi bi-arrow-counterclockwise me-1"></i>Undo carry over</button><?php endif; ?>
+                </div>
+                <?php elseif ($depCarriedToNo && empty($booking['deposit_duplicate_note'])): ?>
+                <div class="alert alert-secondary py-2 small mb-3"><i class="bi bi-arrow-right-circle me-1"></i>The deposit of this booking was carried over to <a href="booking_view.php?id=<?= $depCarriedToId ?>#security-deposit"><?= h($depCarriedToNo) ?></a>, where the stay continues. It will be settled there.</div>
+                <?php endif; ?>
+                <?php
+                // The same deposit may be recorded on two bookings of one stay: either can be marked as the duplicate
+                $depDupOthers = (!$depCarrySrc && !in_array($booking['status'], ['cancelled', 'expired'], true)) ? ars_deposit_duplicate_candidates($conn, $booking) : [];
+                $depCanReverse = ars_deposit_can_reverse_receipt($conn);
+                $depLine = static function (array $b) use ($fmtDepDay): string {
+                    $st = (string)$b['deposit_status'];
+                    return 'AED ' . number_format((float)$b['deposit_amount'], 2) . ' · ' . ucwords(str_replace('_', ' ', $st))
+                        . ($st !== 'pending' && !empty($b['deposit_received_date']) ? ' ' . $fmtDepDay($b['deposit_received_date']) : '')
+                        . (!empty($b['deposit_payment_method']) ? ' · ' . ucwords(str_replace('_', ' ', (string)$b['deposit_payment_method'])) : '');
+                };
+                // [label on the button, question asked, received?] or null when this deposit cannot be marked
+                $depDupBtn = static function (array $dup, array $keep, bool $isThis) use ($depCanReverse): ?array {
+                    if (ars_deposit_carry_state_block($dup) !== null) {
+                        return null;
+                    }
+                    $received = $dup['deposit_status'] === 'received';
+                    if ($received && !$depCanReverse) {
+                        return null;
+                    }
+                    $what = 'the deposit of AED ' . number_format((float)$dup['deposit_amount'], 2) . ' on ' . $dup['booking_number'];
+                    return [$isThis ? 'This one is the duplicate' : $dup['booking_number'] . ' is the duplicate',
+                        $received
+                            ? 'Mark ' . $what . " as a duplicate?\n\nIt is recorded as RECEIVED. Its receipt journal will be reversed in the accounts and the deposit removed from that booking. The deposit on " . $keep['booking_number'] . " is kept.\n\nDo this only if the money was recorded twice, not if the guest really paid twice.\n\nReason (required):"
+                            : 'Mark ' . $what . ' as a duplicate? It is pending, so it is simply removed. The deposit on ' . $keep['booking_number'] . ' is kept.',
+                        $received];
+                };
+                ?>
+                <?php foreach ($depDupOthers as $depOther): ?>
+                <?php $btnThis = $depDupBtn($booking, $depOther, true); $btnOther = $depDupBtn($depOther, $booking, false); ?>
+                <div class="border rounded p-3 mb-3 depositDupBox" style="background:#fdf6f0;border-color:#f1d9c4 !important">
+                    <div class="fw-semibold mb-1"><i class="bi bi-files me-1"></i>This stay has a deposit on two bookings</div>
+                    <div class="small">This booking: <strong><?= h($depLine($booking)) ?></strong></div>
+                    <div class="small"><a href="booking_view.php?id=<?= (int)$depOther['id'] ?>#security-deposit" class="text-decoration-none"><?= h($depOther['booking_number']) ?></a>
+                        <span class="text-muted">(<?= h($fmtDepDay($depOther['check_in'])) ?> → <?= h($fmtDepDay($depOther['check_out'])) ?>)</span>: <strong><?= h($depLine($depOther)) ?></strong></div>
+                    <?php if ($btnThis || $btnOther): ?>
+                    <div class="small text-muted mt-1">If the same deposit was recorded twice, mark the duplicate. A pending one is removed; a received one is cancelled in the accounts.</div>
+                    <div class="d-flex flex-wrap gap-2 mt-2">
+                        <?php foreach ([[$btnThis, (int)$booking['id'], (int)$depOther['id']], [$btnOther, (int)$depOther['id'], (int)$booking['id']]] as [$btn, $dupIdBtn, $keepIdBtn]): ?>
+                        <?php if ($btn): ?><button type="button" class="btn btn-sm btn-outline-danger" onclick="markDepositDuplicate(<?= $dupIdBtn ?>, <?= $keepIdBtn ?>, <?= $btn[2] ? 'true' : 'false' ?>, <?= h(json_encode($btn[1])) ?>)"><i class="bi bi-files me-1"></i><?= h($btn[0]) ?></button><?php endif; ?>
+                        <?php endforeach; ?>
+                    </div>
+                    <?php else: ?>
+                    <div class="small text-muted mt-1">Neither can be marked as a duplicate here: a received deposit can only be cancelled by Owner or Admin, and a settled one not at all.</div>
+                    <?php endif; ?>
+                </div>
+                <?php endforeach; ?>
+                <?php if ($depositStatus === 'none' && !empty($booking['deposit_duplicate_note'])): ?>
+                <div class="alert alert-secondary py-2 small mb-3"><i class="bi bi-files me-1"></i>Marked as duplicate<?php if ($dupOfNo = $depNumOf((int)($booking['deposit_duplicate_of_booking_id'] ?? 0))): ?> of the deposit on <a href="booking_view.php?id=<?= (int)$booking['deposit_duplicate_of_booking_id'] ?>#security-deposit"><?= h($dupOfNo) ?></a><?php endif; ?>: <?= h($booking['deposit_duplicate_note']) ?></div>
                 <?php endif; ?>
                 <div class="row g-3">
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Deposit Amount</strong><span class="fw-bold">AED <?= number_format($depositAmount,2) ?></span></div>

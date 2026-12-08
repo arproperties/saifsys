@@ -9,9 +9,9 @@
  *           4 Inspection Report (send, sign on screen or upload the signed copy)
  * Move-out: 1 Inspection Schedule  2 Final Inspection (checklist type 'out')
  *           3 Key Return (checks the guest out)  4 Inspection Report (signed copy)
- *           5 Damages & Charges  6 Deposit Settlement (breakdown, statement for
- *           Accounts, marked complete; nothing is posted from here)
- * Completing the move-out marks the booking completed.
+ *           5 Damages & Charges  6 Completed (marks the booking completed)
+ *           7 Deposit Settlement, after the move-out is completed (breakdown,
+ *           statement for Accounts, marked complete; nothing is posted from here)
  *
  * Signed forms are booking attachments (categories move_in_form / move_out_report).
  */
@@ -607,9 +607,9 @@ function amp_out_state(PDO $conn, int $companyId, array $booking, array $mo): ar
         3 => !empty($mo['keys_returned']),
         4 => (bool)$signed,
         5 => $inspected && $pending === 0,
-        6 => !empty($mo['settlement_completed_at']),
     ];
-    $current = 7;
+    // Steps 1 to 5 close the move-out; the deposit settlement follows it
+    $current = 6;
     foreach ($done as $n => $ok) {
         if (!$ok) {
             $current = $n;
@@ -617,7 +617,7 @@ function amp_out_state(PDO $conn, int $companyId, array $booking, array $mo): ar
         }
     }
     return ['done' => $done, 'current' => $current, 'inspection' => $insp, 'signed' => $signed, 'pending' => $pending,
-        'ready_to_complete' => !in_array(false, $done, true)];
+        'settled' => !empty($mo['settlement_completed_at']), 'ready_to_complete' => !in_array(false, $done, true)];
 }
 
 /* ---------- void ---------- */
