@@ -29,6 +29,18 @@ if (!$unit) { header('Location: units.php'); exit; }
 
 $success = $error = '';
 
+$lock = ars_unit_occupancy_lock($conn, $unitId, $arsCompanyId);
+$isOccupied = $lock['occupied'];
+$lockReason = $lock['reason'];
+$autoUnlisted = false;
+
+if ($isOccupied && (int)($unit['is_listed'] ?? 0) === 1) {
+    $autoUnlisted = ars_unit_enforce_portal_lock($conn, $unitId, $arsCompanyId);
+    if ($autoUnlisted) {
+        $unit['is_listed'] = 0;
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_unit'])) {
     csrf_verify();
     $nightlyRate    = max(0, (float)($_POST['nightly_rate'] ?? 0));
@@ -38,6 +50,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_unit'])) {
     $amenitiesRaw   = trim($_POST['amenities'] ?? '');
     $maxGuests      = max(1, (int)($_POST['max_guests'] ?? 2));
     $isListed       = isset($_POST['is_listed']) ? 1 : 0;
+    if ($isOccupied) {
+        $isListed = 0;
+    }
 
     $amenities = [];
     if ($amenitiesRaw) {
@@ -149,9 +164,14 @@ ars_shell_begin([
                             <input type="number" min="1" max="50" name="max_guests" class="form-control" value="<?= (int)($unit['max_guests'] ?? 2) ?>">
                         </div>
                         <div class="col-md-3 d-flex align-items-end">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" name="is_listed" id="isListed" <?= ($unit['is_listed'] ?? 0) ? 'checked' : '' ?>>
-                                <label class="form-check-label fw-semibold" for="isListed">Listed on Portal</label>
+                            <div>
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" name="is_listed" id="isListed" <?= ($unit['is_listed'] ?? 0) ? 'checked' : '' ?> <?= $isOccupied ? 'disabled' : '' ?>>
+                                    <label class="form-check-label fw-semibold" for="isListed">Listed on Portal</label>
+                                </div>
+                                <?php if ($isOccupied): ?>
+                                <small class="text-danger d-block"><i class="bi bi-lock-fill me-1"></i>Locked — <?= h($lockReason) ?></small>
+                                <?php endif; ?>
                             </div>
                         </div>
                     </div>
