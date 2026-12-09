@@ -210,6 +210,7 @@ $activeLeaseJoin = "
         LIMIT 1
     )
 ";
+// A guest who left early frees the unit from the real check-out date, as on the ARS calendar
 $activeBookingJoin = "
     LEFT JOIN ars_bookings ab ON ab.id = (
         SELECT ab2.id
@@ -217,7 +218,7 @@ $activeBookingJoin = "
         WHERE ab2.unit_id = u.id
           AND ab2.status NOT IN ('cancelled', 'expired')
           AND CURDATE() >= ab2.check_in
-          AND CURDATE() < ab2.check_out
+          AND CURDATE() < COALESCE(ab2.actual_check_out, ab2.check_out)
         ORDER BY ab2.check_in DESC, ab2.id DESC
         LIMIT 1
     )

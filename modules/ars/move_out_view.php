@@ -26,6 +26,9 @@ if (!$b) {
 $mo = amp_record($conn, $arsCompanyId, $bookingId, 'out');
 $lastCancelled = !$mo ? amp_record($conn, $arsCompanyId, $bookingId, 'out', true) : null;
 $canManage = amp_can_manage($conn);
+// Early check-out: the unpaid bill for nights after the guest left (decided here or on the booking)
+require_once __DIR__ . '/includes/ars_early_unused.php';
+$earlyUnused = ars_early_unused($conn, $arsCompanyId, $b);
 $m2 = static fn($v) => number_format((float)$v, 2);
 $today = amp_today();
 
@@ -297,6 +300,22 @@ echo amp_page_css();
                     <i class="bi <?= $ok ? 'bi-check-circle-fill' : 'bi-circle' ?>"></i><span><?= h($label) ?></span><i class="bi bi-chevron-right ms-auto"></i></a>
             <?php endforeach; ?>
         </div>
+        <?php if ($earlyUnused['pending'] > 0.009): ?>
+            <?php
+            $euAmt = 'AED ' . $m2($earlyUnused['pending']);
+            $euLeft = date('d M Y', strtotime((string)$earlyUnused['left_on']));
+            ?>
+            <div class="alert alert-warning mt-3 mb-0" id="earlyUnusedBox">
+                <div class="d-flex justify-content-between fw-semibold flex-wrap gap-2"><span><i class="bi bi-calendar-x"></i> Unused after early check-out (<?= h($euLeft) ?>)</span><span><?= h($euAmt) ?></span></div>
+                <div class="small">Billed for nights after the guest left and not paid. It needs a decision.</div>
+                <?php if ($canManage): ?>
+                <div class="d-flex gap-2 flex-wrap mt-2">
+                    <button type="button" class="btn btn-sm btn-outline-danger" onclick="if (confirm(<?= h(json_encode("Cancel $euAmt with a credit note?\n\nThis is the bill for nights after the guest left on $euLeft. The guest will no longer owe it. A credit note is posted and it cannot be undone here.")) ?>)) { this.disabled = true; ampBooking('early_unused_cancel').then(ampReload).catch(e => { this.disabled = false; alert(e.message); }); }"><i class="bi bi-receipt"></i> Cancel with credit note</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="if (confirm(<?= h(json_encode("Keep $euAmt as a charge?\n\nThe guest still owes it, and the booking shows it as due again.")) ?>)) { this.disabled = true; ampBooking('early_unused_keep').then(ampReload).catch(e => { this.disabled = false; alert(e.message); }); }"><i class="bi bi-cash-coin"></i> Keep as charge</button>
+                </div>
+                <?php endif; ?>
+            </div>
+        <?php endif; ?>
         <?php if ($isDone): ?>
             <div class="alert alert-success mt-3 mb-0"><i class="bi bi-check-circle"></i> Move-out completed <?= h(date('d M Y H:i', strtotime($mo['completed_at']))) ?>.
                 <?php if ($b['status'] === 'checked_out'): ?><button type="button" class="btn btn-sm btn-outline-success ms-2" onclick="this.disabled = true; ampBooking('complete').then(ampReload).catch(e => { this.disabled = false; alert(e.message); })">Mark booking completed</button><?php endif; ?></div>

@@ -1008,6 +1008,89 @@ try {
             echo json_encode(['success' => true]);
             break;
 
+        case 'early_unused_cancel':
+        case 'early_unused_keep':
+        case 'early_unused_reopen': {
+            // Early check-out: the unpaid bill for nights after the guest left waits for a decision,
+            // cancel it with a credit note or keep it as a charge (then it is owed like any balance).
+            require_once __DIR__ . '/includes/ars_early_unused.php';
+            $eu = ars_early_unused($conn, $arsCompanyId, $booking);
+            if (!$eu['applies']) {
+                echo json_encode(['success' => false, 'error' => 'This booking has no early check-out.']);
+                exit;
+            }
+            $euLeft = date('d M Y', strtotime((string)$eu['left_on']));
+            if ($action === 'early_unused_reopen') {
+                if ($eu['decision'] !== 'keep') {
+                    echo json_encode(['success' => false, 'error' => 'Only a "keep as charge" decision can be changed.']);
+                    exit;
+                }
+                ars_early_unused_set_decision($conn, $arsCompanyId, $bookingId, null, 0.0, $userId);
+                $euAmount = $eu['decided_amount'];
+                $euTitle = 'Early check-out: "keep as charge" undone';
+                $euDesc = 'The unpaid amount for nights after ' . $euLeft . ' waits for a decision again.';
+            } else {
+                if ($eu['pending'] < 0.01) {
+                    echo json_encode(['success' => false, 'error' => 'Nothing is waiting for a decision on this booking.']);
+                    exit;
+                }
+                $euAmount = $eu['pending'];
+                if ($action === 'early_unused_keep') {
+                    ars_early_unused_set_decision($conn, $arsCompanyId, $bookingId, 'keep', $euAmount, $userId);
+                    $euTitle = 'Early check-out: unused nights kept as a charge';
+                    $euDesc = 'AED ' . number_format($euAmount, 2) . ' for nights after ' . $euLeft . ' stays owed by the guest.';
+                } else {
+                    $conn->beginTransaction();
+                    try {
+                        // Under the lock: a second click finds the decision already made
+                        $euLock = $conn->prepare('SELECT early_unused_decision FROM ars_bookings WHERE id = ? AND company_id = ? FOR UPDATE');
+                        $euLock->execute([$bookingId, $arsCompanyId]);
+                        $euDone = $euLock->fetchColumn()
+                            ? ['success' => false, 'error' => 'Nothing is waiting for a decision on this booking.']
+                            : ars_early_unused_cancel($conn, $arsCompanyId, $booking, $eu, $userId);
+                        if (empty($euDone['success'])) {
+                            $conn->rollBack();
+                            echo json_encode(['success' => false, 'error' => $euDone['error'] ?? 'Could not post the credit note.']);
+                            exit;
+                        }
+                        $conn->commit();
+                    } catch (Throwable $e) {
+                        if ($conn->inTransaction()) {
+                            $conn->rollBack();
+                        }
+                        throw $e;
+                    }
+                    try {
+                        ars_recalc_booking_totals($conn, $bookingId);
+                    } catch (Throwable $ignored) {
+                    }
+                    $euAmount = $euDone['amount'];
+                    // The bill is smaller now: the monthly plan drops the months that were cancelled
+                    try {
+                        ars_early_unused_trim_plan($conn, $arsCompanyId, $booking, $euAmount, (int)$userId);
+                    } catch (Throwable $e) {
+                        error_log('ARS early check-out plan trim: ' . $e->getMessage());
+                    }
+                    $euTitle = 'Early check-out: unused nights cancelled with a credit note';
+                    $euDesc = 'AED ' . number_format($euAmount, 2) . ' for nights after ' . $euLeft . ' credited (' . implode(', ', $euDone['documents']) . ').';
+                }
+            }
+            ars_booking_activity_log($conn, [
+                'company_id' => $arsCompanyId,
+                'booking_id' => $bookingId,
+                'booking_number' => $booking['booking_number'] ?? null,
+                'event_category' => 'financial',
+                'event_type' => $action,
+                'title' => $euTitle,
+                'description' => $euDesc,
+                'new_value' => number_format($euAmount, 2, '.', ''),
+                'created_by' => $userId,
+            ]);
+            $arsAudit('booking_updated', $euTitle . ' on booking ' . ($booking['booking_number'] ?? ('#' . $bookingId)) . '. ' . $euDesc);
+            echo json_encode(['success' => true, 'amount' => $euAmount]);
+            break;
+        }
+
         case 'carry_over_deposit':
         case 'undo_deposit_carry_over':
             // A stay split over back-to-back bookings: the deposit moves to the booking that

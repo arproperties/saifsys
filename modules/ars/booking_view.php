@@ -369,6 +369,25 @@ $planOverrides = $paymentPlan ? ars_payment_plan_overrides($conn, $arsCompanyId,
 $planSchedule = $paymentPlan
     ? ars_payment_plan_schedule($paymentPlan, (string)($booking['check_in'] ?? ''), (string)($booking['check_out'] ?? ''), $stayTotal, $balanceDue, null, $planOriginalStay, $planOverrides)
     : null;
+// Early check-out: a bill for nights after the guest left is not a late payment. Until the office
+// decides (credit note, or keep as charge) it is shown on its own and left out of Due now.
+require_once __DIR__ . '/includes/ars_early_unused.php';
+$earlyUnused = ars_early_unused($conn, $arsCompanyId, $booking);
+$earlyUnusedPending = $isCancelled ? 0.0 : round(min($earlyUnused['pending'], max(0.0, $balanceDue)), 2);
+if ($planSchedule && $earlyUnusedPending > 0.009) {
+    $planSchedule = ars_early_unused_plan($planSchedule, $earlyUnusedPending);
+}
+// Nothing is owed: no month can be due or overdue, whatever the months fixed by hand add up to.
+if ($planSchedule && $balanceDue <= 0.009) {
+    foreach ($planSchedule['instalments'] as $instKey => $inst) {
+        if (in_array($inst['state'], ['due', 'overdue'], true)) {
+            $planSchedule['instalments'][$instKey]['state'] = 'paid';
+            $planSchedule['instalments'][$instKey]['unpaid'] = 0.0;
+        }
+    }
+    $planSchedule['due_now'] = 0.0;
+    $planSchedule['overdue'] = 0.0;
+}
 // The saved plan's months for the Record Payment window, which lists them with
 // an edit button each. "status" is what the month is pinned to, if anything.
 $planRowsJson = '';
@@ -390,6 +409,9 @@ if ($planSchedule) {
     $planRowsJson = json_encode($planRows);
 }
 $dueNow = $planSchedule ? min(max(0.0, $balanceDue), $planSchedule['due_now']) : $balanceDue;
+if ($earlyUnusedPending > 0.009) {
+    $dueNow = max(0.0, min($dueNow, round($balanceDue - $earlyUnusedPending, 2)));
+}
 $planDefaultMonthly = $paymentPlan
     ? (float)$paymentPlan['monthly_amount']
     : ars_payment_plan_default_monthly((string)($booking['check_in'] ?? ''), (string)($booking['check_out'] ?? ''), $stayTotal);
@@ -2007,10 +2029,25 @@ echo $arsWsLifecycleHtml;
                 <?php else: ?>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted">Paid</span><span class="text-success ars-tabular">AED <?= number_format($paidOnStay,2) ?></span></div>
                 <?php endif; ?>
-                <?php if ($planSchedule): ?>
+                <?php if ($planSchedule || $earlyUnusedPending > 0.009): ?>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted">Balance (whole stay)</span><span class="ars-tabular">AED <?= number_format($balanceDue,2) ?></span></div>
                 <div class="d-flex justify-content-between fw-bold"><span>Due now</span><span class="ars-tabular <?= $dueNow > 0.009 ? 'text-danger' : 'text-success' ?>">AED <?= number_format($dueNow,2) ?></span></div>
-                <?php if ($planSchedule['overdue'] > 0.009): ?>
+                <?php if ($earlyUnusedPending > 0.009): ?>
+                <?php
+                $euAmountLabel = 'AED ' . number_format($earlyUnusedPending, 2);
+                $euLeftLabel = date('d M Y', strtotime((string)$earlyUnused['left_on']));
+                ?>
+                <div class="alert alert-warning mt-2 mb-2 p-2" id="earlyUnusedBox">
+                    <div class="d-flex justify-content-between fw-semibold"><span><i class="bi bi-calendar-x me-1"></i>Unused after early check-out (<?= h($euLeftLabel) ?>)</span><span class="ars-tabular"><?= h($euAmountLabel) ?></span></div>
+                    <div class="small mb-2">Billed for nights after the guest left. It is not counted as due. It needs a decision.</div>
+                    <div class="d-flex gap-2 flex-wrap">
+                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="earlyUnusedDecide('early_unused_cancel', <?= h(json_encode("Cancel $euAmountLabel with a credit note?\n\nThis is the bill for nights after the guest left on $euLeftLabel. The guest will no longer owe it. A credit note is posted and it cannot be undone here.")) ?>)"><i class="bi bi-receipt me-1"></i>Cancel with credit note</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="earlyUnusedDecide('early_unused_keep', <?= h(json_encode("Keep $euAmountLabel as a charge?\n\nThe guest still owes it, and it is shown as due again.")) ?>)"><i class="bi bi-cash-coin me-1"></i>Keep as charge</button>
+                    </div>
+                </div>
+                <?php endif; ?>
+                <?php if ($planSchedule): ?>
+                <?php if ($planSchedule['overdue'] > 0.009 && $dueNow > 0.009): ?>
                 <div class="small text-danger mt-1"><i class="bi bi-exclamation-triangle me-1"></i>Overdue AED <?= number_format($planSchedule['overdue'], 2) ?></div>
                 <?php endif; ?>
                 <?php if ($planSchedule['next_due_date']): ?>
@@ -2025,6 +2062,7 @@ echo $arsWsLifecycleHtml;
                         'due' => ['Due today', 'bg-warning text-dark'],
                         'overdue' => ['Overdue', 'bg-danger'],
                         'upcoming' => ['Not due yet', 'bg-light text-muted border'],
+                        'after_checkout' => ['After check-out', 'bg-secondary'],
                     ][$inst['state']];
                     ?>
                     <div class="d-flex justify-content-between align-items-center small py-1 border-top">
@@ -2036,8 +2074,15 @@ echo $arsWsLifecycleHtml;
                     </div>
                     <?php endforeach; ?>
                 </div>
+                <?php endif; ?>
                 <?php else: ?>
                 <div class="d-flex justify-content-between fw-bold"><span>Balance due</span><span class="ars-tabular <?= $balanceDue > 0.009 ? 'text-danger' : 'text-success' ?>">AED <?= number_format($balanceDue,2) ?></span></div>
+                <?php endif; ?>
+                <?php if ($earlyUnused['decision'] !== null && !$isCancelled): ?>
+                <div class="small text-muted mt-2" id="earlyUnusedNote"><i class="bi bi-calendar-x me-1"></i>Early check-out (<?= h(date('d M Y', strtotime((string)$earlyUnused['left_on']))) ?>): unused nights
+                    <?= $earlyUnused['decision'] === 'keep' ? 'kept as a charge' : 'cancelled with a credit note' ?> · AED <?= number_format($earlyUnused['decided_amount'], 2) ?><?= $earlyUnused['decided_by'] ? ' · ' . h($earlyUnused['decided_by']) : '' ?>
+                    <?php if ($earlyUnused['decision'] === 'keep'): ?> · <a href="#" onclick="earlyUnusedDecide('early_unused_reopen', <?= h(json_encode('Undo "keep as charge"? The amount waits for a decision again.')) ?>); return false;">Undo</a><?php endif; ?>
+                </div>
                 <?php endif; ?>
                 <?php if ($tableHasManualTotal): ?>
                 <!-- <div class="d-flex justify-content-between mt-2 pt-2 border-top">
