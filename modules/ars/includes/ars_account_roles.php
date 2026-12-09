@@ -258,7 +258,8 @@ function ars_receipt_bank_account_codes(): array {
  * Methods whose receipt picker lists bank accounts (card / online settle into a bank).
  */
 function ars_receipt_method_uses_bank(string $method): bool {
-    return in_array($method, ['bank_transfer', 'card', 'online'], true);
+    // A cheque is paid into a bank account
+    return in_array($method, ['bank_transfer', 'card', 'online', 'cheque'], true);
 }
 
 /**

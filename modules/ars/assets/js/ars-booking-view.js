@@ -57,7 +57,7 @@
 
   function receiptOptionsForMethod(method) {
     var cat = receiptAccountCatalog();
-    var usesBank = method === 'bank_transfer' || method === 'card' || method === 'online';
+    var usesBank = method === 'bank_transfer' || method === 'card' || method === 'online' || method === 'cheque';
     return usesBank ? cat.bank_transfer : cat.cash;
   }
 
@@ -1220,23 +1220,54 @@
     });
   }
 
+  // Cheque no. / bank only for a cheque
+  function initDepositReceiveModal() {
+    var m = document.getElementById('depRecMethod');
+    var box = document.getElementById('depRecChequeFields');
+    if (!m || !box) return;
+    var sync = function () { box.classList.toggle('d-none', m.value !== 'cheque'); };
+    m.addEventListener('change', sync);
+    sync();
+  }
+
   function receiveDeposit() {
     var btn = document.querySelector('[data-ars-action="receive-deposit"]');
-    var receiptAccount = (document.getElementById('depRecReceiptAccount') || {}).value || '';
+    var val = function (id) { return (document.getElementById(id) || {}).value || ''; };
+    var receiptAccount = val('depRecReceiptAccount');
+    var amountEl = document.getElementById('depRecAmount');
+    var amount = parseFloat(val('depRecAmount'));
+    var due = amountEl ? parseFloat(amountEl.getAttribute('data-due') || '0') : 0;
+    var method = val('depRecMethod') || 'cash';
+    if (!(amount > 0)) {
+      showAlert('Enter the amount received.', 'danger', 'depRecModalAlert');
+      return;
+    }
+    if (due > 0 && amount > due + 0.009) {
+      showAlert('The amount cannot be more than AED ' + due.toFixed(2) + ' (still due).', 'danger', 'depRecModalAlert');
+      return;
+    }
+    if (method === 'cheque' && !val('depRecChequeNo').trim()) {
+      showAlert('Enter the cheque number.', 'danger', 'depRecModalAlert');
+      return;
+    }
     if (!receiptAccount) {
       showAlert('Select the RE cash or bank GL account.', 'danger', 'depRecModalAlert');
       return;
     }
     if (btn) btn.disabled = true;
     ajaxPost('receive_deposit', {
-      amount: (document.getElementById('depRecAmount') || {}).value || '',
-      method: (document.getElementById('depRecMethod') || {}).value || 'cash',
-      date: (document.getElementById('depRecDate') || {}).value || '',
-      receipt_account_code: receiptAccount
+      amount: val('depRecAmount'),
+      method: method,
+      date: val('depRecDate'),
+      receipt_account_code: receiptAccount,
+      cheque_no: method === 'cheque' ? val('depRecChequeNo') : '',
+      cheque_bank: method === 'cheque' ? val('depRecChequeBank') : '',
+      notes: val('depRecNotes'),
+      token: val('depRecToken')
     })
       .then(function (d) {
         if (d.success) {
-          goTo('booking_view.php?id=' + bookingId() + '&flash=deposit_received#ws-deposit');
+          goTo('booking_view.php?id=' + bookingId() + '&flash=' + (d.complete === false ? 'deposit_part_received' : 'deposit_received') + '#ws-deposit');
           return;
         }
         if (btn) btn.disabled = false;
@@ -2868,6 +2899,7 @@
     selectWorkspaceTab(TAB_BY_HASH[location.hash] || 'overview', false);
     initActivityFilters();
     initDepositSettleModal();
+    initDepositReceiveModal();
     initEditStayDatesModal();
     initCheckoutModal();
     initPaymentModalGuards();

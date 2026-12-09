@@ -842,6 +842,8 @@ function ars_adapter_receive_deposit(
 
         $cash = $receipt['account'];
         $depAcct = $roles['accounts']['SECURITY_DEPOSIT'];
+        // e.g. "Cheque #000123 ENBD - balance of deposit"
+        $memo = mb_substr(trim((string) ($opts['memo'] ?? '')), 0, 150);
 
         $jr = create_and_post_journal(
             $glCompanyId,
@@ -853,7 +855,7 @@ function ars_adapter_receive_deposit(
                     'account_id' => $cash['id'],
                     'debit' => $amount,
                     'credit' => 0,
-                    'description' => 'Deposit received - ' . $booking['booking_number'],
+                    'description' => 'Deposit received - ' . $booking['booking_number'] . ($memo !== '' ? ' (' . $memo . ')' : ''),
                     'reference' => $booking['booking_number'],
                 ],
                 [

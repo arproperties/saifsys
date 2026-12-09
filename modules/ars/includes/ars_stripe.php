@@ -208,7 +208,8 @@ function ars_stripe_payment_amount(array $booking, array $settings, string $paym
         if ((string)($booking['deposit_status'] ?? 'none') !== 'pending') {
             return 0.0;
         }
-        return round(max(0.0, (float)($booking['deposit_amount'] ?? 0)), 2);
+        // Only what is still due, when part of it was paid at the desk
+        return round(max(0.0, (float)($booking['deposit_amount'] ?? 0) - (float)($booking['deposit_received_amount'] ?? 0)), 2);
     }
 
     $balance = max(0.0, (float)($booking['balance_due'] ?? 0));

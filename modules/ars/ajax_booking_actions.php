@@ -1179,17 +1179,26 @@ try {
                 exit;
             }
             $depAmount = (float)($_POST['amount'] ?? $booking['deposit_amount'] ?? 0);
-            $depMethod = $_POST['method'] ?? 'cash';
-            $depDate   = $_POST['date'] ?? date('Y-m-d');
+            $depMethod = (string)($_POST['method'] ?? 'cash');
+            $depDate   = (string)($_POST['date'] ?? date('Y-m-d'));
             $receiptAccountCode = trim((string)($_POST['receipt_account_code'] ?? ''));
             if ($depAmount <= 0) {
-                echo json_encode(['success' => false, 'error' => 'No deposit amount set.']);
+                echo json_encode(['success' => false, 'error' => 'Enter the amount received.']);
                 exit;
             }
             try {
-                ars_booking_mark_deposit_received($conn, $booking, $depAmount, $depMethod, $userId, null, $receiptAccountCode);
-                $conn->prepare('UPDATE ars_bookings SET deposit_received_date = ? WHERE id = ? AND company_id = ?')
-                    ->execute([$depDate, $bookingId, $arsCompanyId]);
+                // The deposit may be paid in parts (e.g. 500 cash now, 1,500 cheque later)
+                $depResult = ars_booking_mark_deposit_received($conn, $booking, $depAmount, $depMethod, $userId, null, $receiptAccountCode, [
+                    'date' => $depDate,
+                    'cheque_no' => (string)($_POST['cheque_no'] ?? ''),
+                    'cheque_bank' => (string)($_POST['cheque_bank'] ?? ''),
+                    'notes' => (string)($_POST['notes'] ?? ''),
+                    'token' => (string)($_POST['token'] ?? ''),
+                ]);
+                if (!empty($depResult['replay'])) {
+                    echo json_encode(['success' => true, 'complete' => $depResult['complete']]);
+                    exit;
+                }
                 $freshStmt = $conn->prepare("SELECT * FROM ars_bookings WHERE id = ? AND company_id = ?");
                 $freshStmt->execute([$bookingId, $arsCompanyId]);
                 $booking = $freshStmt->fetch(PDO::FETCH_ASSOC) ?: $booking;
@@ -1204,11 +1213,18 @@ try {
                 'booking_number' => $booking['booking_number'] ?? null,
                 'event_category' => 'financial',
                 'event_type' => 'security_deposit_received',
-                'title' => 'Security deposit received',
+                'title' => $depResult['complete'] && $depResult['received_total'] <= round($depAmount, 2) + 0.009
+                    ? 'Security deposit received'
+                    : 'Security deposit payment received (' . ucwords(str_replace('_', ' ', $depMethod)) . ')',
+                'description' => 'AED ' . number_format($depAmount, 2) . ' by ' . str_replace('_', ' ', $depMethod)
+                    . ($depMethod === 'cheque' ? ' #' . trim((string)($_POST['cheque_no'] ?? '')) . (trim((string)($_POST['cheque_bank'] ?? '')) !== '' ? ' (' . trim((string)$_POST['cheque_bank']) . ')' : '') : '')
+                    . '. Received so far AED ' . number_format($depResult['received_total'], 2)
+                    . ($depResult['complete'] ? ' (paid in full).' : ', still due AED ' . number_format($depResult['still_due'], 2) . '.')
+                    . (trim((string)($_POST['notes'] ?? '')) !== '' ? ' Note: ' . trim((string)$_POST['notes']) : ''),
                 'new_value' => number_format($depAmount, 2, '.', ''),
                 'created_by' => $userId,
             ]);
-            echo json_encode(['success' => true]);
+            echo json_encode(['success' => true, 'complete' => $depResult['complete']]);
             break;
 
         case 'refund_deposit':

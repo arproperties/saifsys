@@ -26,6 +26,20 @@ function ars_deposit_ensure_schema(PDO $conn): void {
     // A deposit recorded twice in one stay and marked as the duplicate: the booking that keeps the real one, and what was removed
     ars_deposit_add_column($conn, 'ars_bookings', 'deposit_duplicate_of_booking_id', 'INT NULL DEFAULT NULL');
     ars_deposit_add_column($conn, 'ars_bookings', 'deposit_duplicate_note', 'VARCHAR(500) NULL DEFAULT NULL');
+    // A deposit paid in parts (e.g. 500 cash + 1,500 cheque): the total received while it is still pending
+    ars_deposit_add_column($conn, 'ars_bookings', 'deposit_received_amount', 'DECIMAL(12,2) NOT NULL DEFAULT 0.00');
+    // Each receipt's own details, on its ledger row
+    try {
+        $chk = $conn->query("SHOW TABLES LIKE 'ars_security_deposits'");
+        if ($chk && $chk->fetchColumn()) {
+            ars_deposit_add_column($conn, 'ars_security_deposits', 'payment_method', 'VARCHAR(30) NULL DEFAULT NULL');
+            ars_deposit_add_column($conn, 'ars_security_deposits', 'cheque_no', 'VARCHAR(40) NULL DEFAULT NULL');
+            ars_deposit_add_column($conn, 'ars_security_deposits', 'cheque_bank', 'VARCHAR(80) NULL DEFAULT NULL');
+            ars_deposit_add_column($conn, 'ars_security_deposits', 'received_date', 'DATE NULL DEFAULT NULL');
+        }
+    } catch (Throwable $e) {
+        error_log('ARS deposit receipt columns: ' . $e->getMessage());
+    }
 
     try {
         $conn->exec("
@@ -75,6 +89,63 @@ function ars_deposit_held_remaining(array $booking): float {
     $refunded = round((float)($booking['deposit_refunded_amount'] ?? 0), 2);
     $forfeited = round((float)($booking['deposit_forfeited_amount'] ?? 0), 2);
     return round(max($amount - $refunded - $forfeited, 0), 2);
+}
+
+/**
+ * What the guest has paid of the deposit so far. A deposit stays 'pending' until it
+ * is paid in full; part payments are kept in deposit_received_amount meanwhile.
+ *
+ * @param array<string,mixed> $booking
+ */
+function ars_deposit_received_so_far(array $booking): float {
+    $status = (string)($booking['deposit_status'] ?? 'none');
+    if ($status === 'pending') {
+        return round((float)($booking['deposit_received_amount'] ?? 0), 2);
+    }
+    return $status === 'none' ? 0.0 : round((float)($booking['deposit_amount'] ?? 0), 2);
+}
+
+/** What is still to be paid of a pending deposit. */
+function ars_deposit_still_due(array $booking): float {
+    if ((string)($booking['deposit_status'] ?? 'none') !== 'pending') {
+        return 0.0;
+    }
+    return round(max((float)($booking['deposit_amount'] ?? 0) - ars_deposit_received_so_far($booking), 0), 2);
+}
+
+/** Pending, but part of it is already paid. */
+function ars_deposit_is_part_received(array $booking): bool {
+    return (string)($booking['deposit_status'] ?? 'none') === 'pending' && ars_deposit_received_so_far($booking) > 0.009;
+}
+
+/** Ways a deposit can be received at the desk or online. */
+function ars_deposit_methods(): array {
+    return ['cash' => 'Cash', 'bank_transfer' => 'Bank Transfer', 'card' => 'Card', 'cheque' => 'Cheque', 'online' => 'Online'];
+}
+
+/**
+ * The receipts of a booking's deposit (one per payment), oldest first, with the
+ * journal number. Empty before the deposit ledger existed.
+ *
+ * @return list<array<string,mixed>>
+ */
+function ars_deposit_receipts(PDO $conn, int $companyId, int $bookingId): array {
+    $rows = array_values(array_filter(
+        ars_deposit_ledger_rows($conn, $companyId, $bookingId),
+        static fn($r) => $r['event_type'] === 'received' && $r['status'] === 'posted'
+    ));
+    $ids = array_filter(array_map(static fn($r) => (int)($r['journal_id'] ?? 0), $rows));
+    $numbers = [];
+    if ($ids) {
+        $st = $conn->prepare("SELECT id, journal_number FROM re_journal_headers WHERE id IN (" . implode(',', array_fill(0, count($ids), '?')) . ")");
+        $st->execute(array_values($ids));
+        $numbers = $st->fetchAll(PDO::FETCH_KEY_PAIR) ?: [];
+    }
+    foreach ($rows as &$r) {
+        $r['journal_number'] = $numbers[(int)($r['journal_id'] ?? 0)] ?? null;
+    }
+    unset($r);
+    return $rows;
 }
 
 /**
@@ -155,12 +226,15 @@ function ars_booking_security_deposit_payload(array $booking, array $settings = 
     $currency = (string)($settings['currency'] ?? 'AED');
     $stripeOn = !empty($settings['stripe_enabled']);
 
+    // Once part of it is paid at the desk, the rest is collected there too.
+    $partReceived = ars_deposit_is_part_received($booking);
     $canPayOnline = $stripeOn
         && $amount > 0
         && $status === 'pending'
+        && !$partReceived
         && empty($booking['deposit_cash_requested']);
 
-    $canChooseCash = $amount > 0 && $status === 'pending' && empty($booking['deposit_cash_requested']);
+    $canChooseCash = $amount > 0 && $status === 'pending' && !$partReceived && empty($booking['deposit_cash_requested']);
 
     return [
         'amount' => number_format($amount, 2, '.', ''),
@@ -172,6 +246,8 @@ function ars_booking_security_deposit_payload(array $booking, array $settings = 
         'received_date' => $booking['deposit_received_date'] !== null
             ? (string)$booking['deposit_received_date']
             : null,
+        'received_amount' => number_format(ars_deposit_received_so_far($booking), 2, '.', ''),
+        'still_due' => number_format(ars_deposit_still_due($booking), 2, '.', ''),
         'refunded_amount' => number_format($refunded, 2, '.', ''),
         'forfeited_amount' => number_format($forfeited, 2, '.', ''),
         'refundable_amount' => number_format($refundable, 2, '.', ''),
@@ -190,9 +266,18 @@ function ars_booking_security_deposit_payload(array $booking, array $settings = 
 }
 
 /**
- * Mark security deposit as received (cash, card at desk, or Stripe).
+ * Record a payment towards the security deposit (cash, card, bank, cheque at the
+ * desk, or Stripe). The deposit may be paid in parts: each payment posts its own
+ * receipt journal (Dr cash/bank, Cr guest deposits held) and the deposit turns
+ * 'received' once the full amount is in. Returns ['received_total', 'still_due',
+ * 'complete', 'replay'].
+ *
+ * $details: date (Y-m-d, received on), cheque_no, cheque_bank, notes, and token
+ * (one per payment form, so a double click posts once).
  *
  * @param array<string,mixed> $booking
+ * @param array<string,mixed> $details
+ * @return array{received_total:float, still_due:float, complete:bool, replay:bool}
  */
 function ars_booking_mark_deposit_received(
     PDO $conn,
@@ -201,56 +286,137 @@ function ars_booking_mark_deposit_received(
     string $method,
     ?int $userId = null,
     ?int $stripePaymentId = null,
-    ?string $receiptAccountCode = null
-): void {
+    ?string $receiptAccountCode = null,
+    array $details = []
+): array {
     ars_deposit_ensure_schema($conn);
     ars_ensure_receipt_account_columns($conn);
 
     $bookingId = (int)$booking['id'];
-    $expected = round((float)($booking['deposit_amount'] ?? 0), 2);
-    if ($expected <= 0) {
-        throw new RuntimeException('No security deposit is set on this booking.');
+    if (!array_key_exists($method, ars_deposit_methods())) {
+        throw new RuntimeException('Choose how the deposit was paid.');
     }
-    if ((string)($booking['deposit_status'] ?? 'none') !== 'pending') {
-        throw new RuntimeException('Security deposit is not awaiting payment.');
+    $date = (string)($details['date'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !strtotime($date)) {
+        $date = date('Y-m-d');
+    }
+    $chequeNo = $method === 'cheque' ? mb_substr(trim((string)($details['cheque_no'] ?? '')), 0, 40) : '';
+    $chequeBank = $method === 'cheque' ? mb_substr(trim((string)($details['cheque_bank'] ?? '')), 0, 80) : '';
+    $notes = mb_substr(trim((string)($details['notes'] ?? '')), 0, 500);
+    if ($method === 'cheque' && $chequeNo === '') {
+        throw new RuntimeException('Enter the cheque number.');
+    }
+    $token = preg_replace('/[^A-Za-z0-9]/', '', (string)($details['token'] ?? ''));
+
+    $ownTxn = !$conn->inTransaction();
+    if ($ownTxn) {
+        $conn->beginTransaction();
+    }
+    try {
+        // Read again under a lock: two payments saved at once must not both fit the same "still due".
+        $st = $conn->prepare('SELECT * FROM ars_bookings WHERE id = ? FOR UPDATE');
+        $st->execute([$bookingId]);
+        $booking = $st->fetch(PDO::FETCH_ASSOC) ?: $booking;
+
+        $expected = round((float)($booking['deposit_amount'] ?? 0), 2);
+        if ($expected <= 0) {
+            throw new RuntimeException('No security deposit is set on this booking.');
+        }
+        if ((string)($booking['deposit_status'] ?? 'none') !== 'pending') {
+            throw new RuntimeException('Security deposit is not awaiting payment.');
+        }
+        $already = ars_deposit_received_so_far($booking);
+        $due = ars_deposit_still_due($booking);
+        $amount = round($amount, 2);
+        if ($amount <= 0 || $amount > $due + 0.009) {
+            throw new RuntimeException('Enter an amount between 0.01 and AED ' . number_format($due, 2) . ' (still due).');
+        }
+        $complete = $amount >= $due - 0.009;
+        // Paid in parts needs the deposit ledger, which keeps one entry per payment.
+        if (!$complete || $already > 0.009) {
+            require_once __DIR__ . '/ars_financial_adapter.php';
+            if (!ars_financial_adapter_enabled($conn, (int)$booking['company_id'])) {
+                throw new RuntimeException('This deposit can only be received in full (AED ' . number_format($due, 2) . ').');
+            }
+        }
+
+        $memo = trim(($method === 'cheque' ? 'Cheque #' . $chequeNo . ($chequeBank !== '' ? ' ' . $chequeBank : '') : '')
+            . ($notes !== '' ? ($method === 'cheque' ? ' - ' : '') . $notes : ''));
+        $journalResult = ars_post_deposit_received($conn, $booking, $amount, $method, $userId, $receiptAccountCode, [
+            // The first full payment keeps the old key; a part payment gets one of its own.
+            'idempotency_key' => ($token !== '' && !($complete && $already <= 0.009))
+                ? 'deposit:received:' . $bookingId . ':' . $token
+                : null,
+            'memo' => $memo,
+        ]);
+        if (empty($journalResult['success'])) {
+            throw new RuntimeException($journalResult['error'] ?? 'Deposit journal failed.');
+        }
+        $replay = ($journalResult['code'] ?? null) === 'idempotent_replay';
+
+        if (!$replay) {
+            if (!empty($journalResult['deposit_id'])) {
+                $conn->prepare("
+                    UPDATE ars_security_deposits
+                    SET payment_method = ?, cheque_no = ?, cheque_bank = ?, received_date = ?,
+                        notes = CONCAT_WS('\n', NULLIF(notes, ''), NULLIF(?, ''))
+                    WHERE id = ?
+                ")->execute([$method, $chequeNo ?: null, $chequeBank ?: null, $date, $notes, (int)$journalResult['deposit_id']]);
+            }
+            $total = round($already + $amount, 2);
+            // The method on the booking: the one used, or all of them when paid in parts ("cash, cheque").
+            $methods = array_filter(array_map('trim', explode(',', (string)($already > 0.009 ? ($booking['deposit_payment_method'] ?? '') : ''))));
+            $methods[] = $method;
+            $methodText = mb_substr(implode(', ', array_values(array_unique($methods))), 0, 30);
+            if ($complete) {
+                $conn->prepare("
+                    UPDATE ars_bookings SET
+                        deposit_status = 'received',
+                        deposit_received_amount = ?,
+                        deposit_received_date = ?,
+                        deposit_payment_method = ?,
+                        deposit_stripe_payment_id = ?,
+                        deposit_cash_requested = 0,
+                        updated_at = NOW()
+                    WHERE id = ?
+                ")->execute([$total, $date, $methodText, $stripePaymentId > 0 ? $stripePaymentId : null, $bookingId]);
+            } else {
+                $conn->prepare("
+                    UPDATE ars_bookings SET
+                        deposit_received_amount = ?,
+                        deposit_payment_method = ?,
+                        deposit_cash_requested = 0,
+                        updated_at = NOW()
+                    WHERE id = ?
+                ")->execute([$total, $methodText, $bookingId]);
+            }
+        }
+        if ($ownTxn) {
+            $conn->commit();
+        }
+    } catch (Throwable $e) {
+        if ($ownTxn && $conn->inTransaction()) {
+            $conn->rollBack();
+        }
+        throw $e;
     }
 
-    $amount = round($amount, 2);
-    if ($amount <= 0 || $amount > $expected + 0.01) {
-        throw new RuntimeException('Invalid deposit amount.');
+    $total = $replay ? $already : round($already + $amount, 2);
+    $stillDue = round(max($expected - $total, 0), 2);
+    if (!$replay) {
+        ars_guest_notification_create($conn, [
+            'company_id' => (int)$booking['company_id'],
+            'guest_id' => (int)$booking['guest_id'],
+            'booking_id' => $bookingId,
+            'event_type' => 'deposit_received',
+            'title' => 'Security deposit received',
+            'message' => 'We recorded ' . ($complete ? 'your security deposit of ' : 'a payment of ')
+                . number_format($amount, 2) . ($complete ? '' : ' towards your security deposit (' . number_format($stillDue, 2) . ' still due)')
+                . ' for booking ' . (string)($booking['booking_number'] ?? ('#' . $bookingId)) . '.',
+            'cta_route' => '/guest/bookings/' . $bookingId,
+        ]);
     }
-
-    $journalResult = ars_post_deposit_received($conn, $booking, $amount, $method, $userId, $receiptAccountCode);
-    if (empty($journalResult['success'])) {
-        throw new RuntimeException($journalResult['error'] ?? 'Deposit journal failed.');
-    }
-
-    $conn->prepare("
-        UPDATE ars_bookings SET
-            deposit_status = 'received',
-            deposit_received_date = CURDATE(),
-            deposit_payment_method = ?,
-            deposit_stripe_payment_id = ?,
-            deposit_cash_requested = 0,
-            updated_at = NOW()
-        WHERE id = ?
-    ")->execute([
-        $method,
-        $stripePaymentId > 0 ? $stripePaymentId : null,
-        $bookingId,
-    ]);
-
-    ars_guest_notification_create($conn, [
-        'company_id' => (int)$booking['company_id'],
-        'guest_id' => (int)$booking['guest_id'],
-        'booking_id' => $bookingId,
-        'event_type' => 'deposit_received',
-        'title' => 'Security deposit received',
-        'message' => 'We recorded your security deposit of '
-            . number_format($amount, 2) . ' for booking '
-            . (string)($booking['booking_number'] ?? ('#' . $bookingId)) . '.',
-        'cta_route' => '/guest/bookings/' . $bookingId,
-    ]);
+    return ['received_total' => $total, 'still_due' => $stillDue, 'complete' => $stillDue <= 0.009, 'replay' => $replay];
 }
 
 /**
@@ -296,6 +462,23 @@ function ars_booking_set_security_deposit_amount(PDO $conn, array $booking, floa
 
     if ($amount > 0 && !in_array($status, ['none', 'pending'], true)) {
         throw new RuntimeException('Cannot change deposit amount after it has been received.');
+    }
+    // Part of it is paid: the amount can grow, or come down to what was paid, but not below.
+    $paid = ars_deposit_received_so_far($booking);
+    if ($status === 'pending' && $paid > 0.009) {
+        if (round($amount, 2) < $paid - 0.009) {
+            throw new RuntimeException('AED ' . number_format($paid, 2) . ' of this deposit is already received. The amount cannot be less than that.');
+        }
+        $full = abs(round($amount, 2) - $paid) <= 0.009;
+        $conn->prepare("
+            UPDATE ars_bookings SET
+                deposit_amount = ?,
+                deposit_status = ?,
+                deposit_received_date = IF(? = 'received', COALESCE(deposit_received_date, CURDATE()), deposit_received_date),
+                updated_at = NOW()
+            WHERE id = ?
+        ")->execute([round($amount, 2), $full ? 'received' : 'pending', $full ? 'received' : 'pending', $bookingId]);
+        return;
     }
 
     if ($amount <= 0) {
@@ -414,6 +597,7 @@ function ars_deposit_carry_state_block(array $b): ?string {
  */
 function ars_deposit_carry_source(PDO $conn, array $booking): ?array {
     if (!in_array((string)($booking['deposit_status'] ?? 'none'), ['none', 'pending'], true)
+        || ars_deposit_is_part_received($booking)
         || in_array((string)($booking['status'] ?? ''), ['cancelled', 'expired'], true)) {
         return null;
     }
@@ -465,8 +649,8 @@ function ars_deposit_move(PDO $conn, array $from, array $to, string $note): void
     $companyId = (int)$from['company_id'];
     $fromId = (int)$from['id'];
     $toId = (int)$to['id'];
-    if ((string)$from['deposit_status'] === 'received') {
-        // The receipt entry follows the deposit; its key is rewritten so the earlier
+    if (ars_deposit_received_so_far($from) > 0.009) {
+        // The receipt entries (one per payment) follow the deposit; the key is rewritten so the earlier
         // booking can take a new deposit later and this one cannot be received twice
         $conn->prepare("
             UPDATE ars_security_deposits
@@ -478,19 +662,20 @@ function ars_deposit_move(PDO $conn, array $from, array $to, string $note): void
     }
     $conn->prepare("
         UPDATE ars_bookings SET
-            deposit_amount = ?, deposit_status = ?, deposit_received_date = ?, deposit_payment_method = ?,
+            deposit_amount = ?, deposit_received_amount = ?, deposit_status = ?, deposit_received_date = ?, deposit_payment_method = ?,
             deposit_journal_id = ?, deposit_cash_requested = ?, deposit_refunded_amount = 0, deposit_forfeited_amount = 0,
             deposit_duplicate_of_booking_id = NULL, deposit_duplicate_note = NULL,
             updated_at = NOW()
         WHERE id = ? AND company_id = ?
     ")->execute([
-        round((float)$from['deposit_amount'], 2), (string)$from['deposit_status'], $from['deposit_received_date'] ?: null,
+        round((float)$from['deposit_amount'], 2), round((float)($from['deposit_received_amount'] ?? 0), 2),
+        (string)$from['deposit_status'], $from['deposit_received_date'] ?: null,
         $from['deposit_payment_method'] ?: null, !empty($from['deposit_journal_id']) ? (int)$from['deposit_journal_id'] : null,
         (int)($from['deposit_cash_requested'] ?? 0), $toId, $companyId,
     ]);
     $conn->prepare("
         UPDATE ars_bookings SET
-            deposit_amount = 0, deposit_status = 'none', deposit_received_date = NULL, deposit_payment_method = NULL,
+            deposit_amount = 0, deposit_received_amount = 0, deposit_status = 'none', deposit_received_date = NULL, deposit_payment_method = NULL,
             deposit_journal_id = NULL, deposit_cash_requested = 0, updated_at = NOW()
         WHERE id = ? AND company_id = ?
     ")->execute([$fromId, $companyId]);
@@ -731,6 +916,10 @@ function ars_deposit_mark_duplicate(PDO $conn, array $dup, int $keepId, string $
         if (($why = ars_deposit_carry_state_block($dup)) !== null) {
             throw new RuntimeException($why . ' It cannot be marked as a duplicate.');
         }
+        if (ars_deposit_is_part_received($dup)) {
+            throw new RuntimeException('Part of the deposit on ' . $dup['booking_number'] . ' (AED ' . number_format(ars_deposit_received_so_far($dup), 2)
+                . ') is already received. It cannot be marked as a duplicate. Ask Accounts to correct it.');
+        }
         $amount = round((float)$dup['deposit_amount'], 2);
         $status = (string)$dup['deposit_status'];
         $journalNo = null;
@@ -789,7 +978,7 @@ function ars_deposit_mark_duplicate(PDO $conn, array $dup, int $keepId, string $
             . ($reason !== '' ? '. Reason: ' . $reason : '');
         $conn->prepare("
             UPDATE ars_bookings SET
-                deposit_amount = 0, deposit_status = 'none', deposit_received_date = NULL, deposit_payment_method = NULL,
+                deposit_amount = 0, deposit_received_amount = 0, deposit_status = 'none', deposit_received_date = NULL, deposit_payment_method = NULL,
                 deposit_journal_id = NULL, deposit_cash_requested = 0, deposit_carried_from_booking_id = NULL,
                 deposit_duplicate_of_booking_id = ?, deposit_duplicate_note = ?, updated_at = NOW()
             WHERE id = ? AND company_id = ?

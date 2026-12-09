@@ -199,6 +199,13 @@ foreach ($journals as $j) {
 
 $depositAmount = (float)($booking['deposit_amount'] ?? 0);
 $depositStatus = $booking['deposit_status'] ?? 'none';
+// A deposit can be paid in parts (e.g. 500 cash + 1,500 cheque): what is in, and what is still due
+ars_deposit_ensure_schema($conn);
+$depositReceivedSoFar = ars_deposit_received_so_far($booking);
+$depositStillDue = ars_deposit_still_due($booking);
+$depositPartReceived = ars_deposit_is_part_received($booking);
+$depositReceipts = ars_deposit_receipts($conn, (int)$booking['company_id'], (int)$booking['id']);
+$depositBadge = $depositPartReceived ? '<span class="badge bg-warning text-dark">Part received</span>' : arsDepositStatusBadge((string)$depositStatus);
 
 $created = isset($_GET['created']);
 $flash = (string)($_GET['flash'] ?? '');
@@ -208,6 +215,7 @@ $flashMessages = [
     'payment_recorded' => 'Stay payment recorded. Cash/bank journal posted and AR cleared for this amount.',
     'payment_evidence_failed' => 'Payment recorded, but the evidence file did not upload. Use the paperclip on the payment row to attach it again.',
     'deposit_received' => 'Security deposit received. Liability journal posted (not stay revenue).',
+    'deposit_part_received' => 'Deposit payment recorded. The rest of the deposit is still due (see Payments on the Deposit tab).',
     'deposit_settled' => 'Security deposit settled. Liability released to cash refund and/or deductions (no VAT on deductions).',
     'booking_confirmed' => 'Booking confirmed. Stay revenue journal posted.',
     'stay_dates_updated' => 'Stay dates updated. Nights and totals recalculated. Confirm when ready.',
@@ -510,7 +518,9 @@ if (in_array($booking['status'], ['cancelled', 'expired'], true)) {
     $dueNow = 0.0;
     $depositPendingCollect = false;
 }
-$collectNow = max(0, $dueNow) + ($depositPendingCollect ? $depositAmount : 0);
+// A pending deposit asks for what is still due of it ('none' has nothing received yet)
+$depositToCollect = $depositStatus === 'pending' ? $depositStillDue : $depositAmount;
+$collectNow = max(0, $dueNow) + ($depositPendingCollect ? $depositToCollect : 0);
 $journalViewBase = '../realestate/accounting/journal_entry_view.php?id=';
 $journalCompanyQs = '&company_id=' . (int)$arsCompanyId;
 $generalLedgerBase = '../realestate/accounting/general_ledger.php?account_id=';
@@ -522,11 +532,15 @@ $depJournalQs = function (int $jid) use (&$depositJournalInfo, $journalCompanyQs
 // Deposit journals as the ledger sees them: the ledger dates a journal by the day it
 // was entered, not the day the guest paid, so the card shows both plus the accounts.
 $depositJournalInfo = [];
-$depositJournalIds = array_filter([
-    (int)($booking['deposit_journal_id'] ?? 0),
-    (int)($booking['deposit_settlement_journal_id'] ?? 0),
-    (int)($booking['deposit_refund_journal_id'] ?? 0),
-]);
+$depositJournalIds = array_values(array_unique(array_filter(array_merge(
+    // every payment of the deposit has its own receipt journal
+    array_map(static fn($r) => (int)($r['journal_id'] ?? 0), $depositReceipts),
+    [
+        (int)($booking['deposit_journal_id'] ?? 0),
+        (int)($booking['deposit_settlement_journal_id'] ?? 0),
+        (int)($booking['deposit_refund_journal_id'] ?? 0),
+    ]
+))));
 if ($depositJournalIds) {
     $ph = implode(',', array_fill(0, count($depositJournalIds), '?'));
     $st = $conn->prepare("
@@ -575,7 +589,7 @@ if ($booking['status'] === 'pending') {
         . '<button type="button" class="btn btn-ars-outline btn-sm" data-bs-toggle="modal" data-bs-target="#addPaymentModal"><i class="bi bi-cash-coin me-1"></i>Record payment</button>';
 } elseif (in_array($booking['status'], ['confirmed', 'checked_in'], true) && $dueNow > 0.009 && $depositPendingCollect) {
     $nextStepTitle = 'Next: Collect money from guest';
-    $nextStepBody = 'Collect stay ' . ($planSchedule ? 'payment due' : 'balance') . ' AED ' . number_format($dueNow, 2) . ' + security deposit AED ' . number_format($depositAmount, 2) . '. Stay payments post a cash/bank journal; deposits are recorded on the Deposit tab.';
+    $nextStepBody = 'Collect stay ' . ($planSchedule ? 'payment due' : 'balance') . ' AED ' . number_format($dueNow, 2) . ' + security deposit AED ' . number_format($depositToCollect, 2) . ($depositPartReceived ? ' (still due)' : '') . '. Stay payments post a cash/bank journal; deposits are recorded on the Deposit tab.';
     $nextStepActions = '<button type="button" class="btn btn-ars btn-sm" data-bs-toggle="modal" data-bs-target="#addPaymentModal"><i class="bi bi-cash-coin me-1"></i>Record stay payment</button>'
         . '<button type="button" class="btn btn-ars-outline btn-sm" onclick="openWorkspaceTab(\'deposit\', \'security-deposit\')"><i class="bi bi-shield-lock me-1"></i>Collect deposit</button>'
         . '<button type="button" class="btn btn-outline-secondary btn-sm" onclick="openWorkspaceTab(\'documents\')"><i class="bi bi-journal-check me-1"></i>Accounting trail</button>';
@@ -590,7 +604,9 @@ if ($booking['status'] === 'pending') {
         . '<button type="button" class="btn btn-outline-secondary btn-sm" onclick="openWorkspaceTab(\'documents\')"><i class="bi bi-journal-check me-1"></i>Documents</button>';
 } elseif (in_array($booking['status'], ['confirmed', 'checked_in'], true) && $depositPendingCollect) {
     $nextStepTitle = 'Next: Collect security deposit';
-    $nextStepBody = 'Stay balance is settled. Collect security deposit AED ' . number_format($depositAmount, 2) . ' (liability hold — not stay revenue).';
+    $nextStepBody = 'Stay balance is settled. Collect security deposit AED ' . number_format($depositToCollect, 2)
+        . ($depositPartReceived ? ' still due (AED ' . number_format($depositReceivedSoFar, 2) . ' of ' . number_format($depositAmount, 2) . ' received)' : '')
+        . ' (liability hold — not stay revenue).';
     $nextStepActions = '<button type="button" class="btn btn-ars btn-sm" onclick="openWorkspaceTab(\'deposit\', \'security-deposit\')"><i class="bi bi-shield-lock me-1"></i>Collect deposit</button>'
         . '<button type="button" class="btn btn-outline-secondary btn-sm" onclick="openWorkspaceTab(\'documents\')"><i class="bi bi-journal-check me-1"></i>Accounting trail</button>';
 } elseif ($booking['status'] === 'confirmed' && $dueNow <= 0.009 && !$depositPendingCollect) {
@@ -1362,7 +1378,7 @@ echo $arsWsLifecycleHtml;
         <div class="ars-card mb-4" id="security-deposit">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <span><i class="bi bi-shield-lock me-2"></i>Security Deposit</span>
-                <?= arsDepositStatusBadge($depositStatus) ?>
+                <?= $depositBadge ?>
             </div>
             <div class="card-body">
                 <?php $canEditDeposit = in_array($depositStatus, ['none', 'pending'], true); ?>
@@ -1475,11 +1491,18 @@ echo $arsWsLifecycleHtml;
                 <?php endif; ?>
                 <div class="row g-3">
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Deposit Amount</strong><span class="fw-bold">AED <?= number_format($depositAmount,2) ?></span></div>
-                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Payment method</strong><?= h($booking['deposit_payment_method'] ?? '—') ?></div>
+                    <?php if ($depositStatus === 'pending'): ?>
+                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Received so far</strong>AED <?= number_format($depositReceivedSoFar, 2) ?></div>
+                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Still due</strong><span class="<?= $depositStillDue > 0.009 ? 'text-danger fw-semibold' : '' ?>">AED <?= number_format($depositStillDue, 2) ?></span></div>
+                    <?php else: ?>
+                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Payment method</strong><?= h(ucwords(str_replace('_', ' ', (string)($booking['deposit_payment_method'] ?? ''))) ?: '—') ?></div>
+                    <?php endif; ?>
                     <?php if (!empty($booking['deposit_cash_requested'])): ?>
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Guest choice</strong><span class="badge bg-warning text-dark">Cash selected in app</span></div>
                     <?php endif; ?>
+                    <?php if ($depositStatus !== 'pending'): ?>
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Received</strong><?= $booking['deposit_received_date'] ? h($booking['deposit_received_date']) : '—' ?></div>
+                    <?php endif; ?>
                     <?php $refunded = (float)($booking['deposit_refunded_amount'] ?? 0); ?>
                     <?php $forfeited = (float)($booking['deposit_forfeited_amount'] ?? 0); ?>
                     <?php $heldRemaining = ars_deposit_held_remaining($booking); ?>
@@ -1492,7 +1515,7 @@ echo $arsWsLifecycleHtml;
                     <?php if (in_array($depositStatus, ['received', 'partially_refunded'], true)): ?>
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Still held</strong>AED <?= number_format($heldRemaining,2) ?></div>
                     <?php endif; ?>
-                    <?php if ($booking['deposit_journal_id'] ?? null): ?>
+                    <?php if (($booking['deposit_journal_id'] ?? null) && count($depositReceipts) <= 1): ?>
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Receive Journal</strong><a class="badge bg-success text-decoration-none" href="<?= h($journalViewBase . (int)$booking['deposit_journal_id'] . $depJournalQs((int)$booking['deposit_journal_id'])) ?>" target="_blank">JV#<?= (int)$booking['deposit_journal_id'] ?></a></div>
                     <?php endif; ?>
                     <?php if ($booking['deposit_settlement_journal_id'] ?? null): ?>
@@ -1501,6 +1524,32 @@ echo $arsWsLifecycleHtml;
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Refund Journal</strong><a class="badge bg-info text-decoration-none" href="<?= h($journalViewBase . (int)$booking['deposit_refund_journal_id'] . $depJournalQs((int)$booking['deposit_refund_journal_id'])) ?>" target="_blank">JV#<?= (int)$booking['deposit_refund_journal_id'] ?></a></div>
                     <?php endif; ?>
                 </div>
+                <?php if ($depositReceipts && ($depositStatus === 'pending' || count($depositReceipts) > 1 || !empty($depositReceipts[0]['cheque_no']) || trim((string)($depositReceipts[0]['notes'] ?? '')) !== '')): ?>
+                <?php $depMethods = ars_deposit_methods(); ?>
+                <div class="mt-3">
+                    <div class="fw-semibold small mb-1">Payments</div>
+                    <div class="table-responsive">
+                    <table class="table table-sm table-bordered align-middle small mb-0" id="depositPaymentsTable">
+                        <thead class="table-light"><tr><th>Date</th><th>Method</th><th>Account</th><th class="text-end">Amount</th><th>Journal</th><th>Notes</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($depositReceipts as $dr): ?>
+                        <?php $drDate = $dr['received_date'] ?? null ?: substr((string)($dr['posted_at'] ?? $dr['created_at'] ?? ''), 0, 10); ?>
+                        <tr>
+                            <td class="text-nowrap"><?= h($fmtDepDay($drDate)) ?></td>
+                            <td><?= h($depMethods[(string)($dr['payment_method'] ?? '')] ?? (($dr['payment_method'] ?? '') !== '' ? ucwords(str_replace('_', ' ', (string)$dr['payment_method'])) : '—')) ?>
+                                <?php if (!empty($dr['cheque_no'])): ?><div class="text-muted">#<?= h($dr['cheque_no']) ?><?= !empty($dr['cheque_bank']) ? ' (' . h($dr['cheque_bank']) . ')' : '' ?></div><?php endif; ?></td>
+                            <td><?= h((string)($dr['receipt_account_code'] ?? '')) ?></td>
+                            <td class="text-end ars-tabular"><?= number_format((float)$dr['amount'], 2) ?></td>
+                            <td><?php if (!empty($dr['journal_id'])): ?><a href="<?= h($journalViewBase . (int)$dr['journal_id'] . $depJournalQs((int)$dr['journal_id'])) ?>" target="_blank" class="text-decoration-none"><?= h($dr['journal_number'] ?? ('JV#' . (int)$dr['journal_id'])) ?></a><?php else: ?>—<?php endif; ?></td>
+                            <td style="white-space:pre-line"><?= h(trim((string)($dr['notes'] ?? ''))) ?></td>
+                        </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                        <tfoot><tr class="fw-semibold"><td colspan="3">Received<?= $depositStatus === 'pending' ? ' so far' : '' ?></td><td class="text-end ars-tabular"><?= number_format(array_sum(array_map(static fn($r) => (float)$r['amount'], $depositReceipts)), 2) ?></td><td colspan="2"><?= $depositStillDue > 0.009 ? 'Still due AED ' . number_format($depositStillDue, 2) : '' ?></td></tr></tfoot>
+                    </table>
+                    </div>
+                </div>
+                <?php endif; ?>
                 <?php foreach ($depositJournalInfo as $dj): ?>
                 <?php
                     $djEntered = substr((string)$dj['created_at'], 0, 10);
@@ -1527,7 +1576,7 @@ echo $arsWsLifecycleHtml;
                 <?php if (!in_array($booking['status'], ['cancelled','expired'])): ?>
                 <div class="d-flex flex-wrap gap-2 mt-3">
                     <?php if ($depositStatus === 'pending'): ?>
-                    <button class="btn btn-success btn-sm" data-bs-toggle="modal" data-bs-target="#depositReceiveModal"><i class="bi bi-check-circle me-1"></i>Record Deposit Received</button>
+                    <button class="btn btn-success btn-sm" data-bs-toggle="modal" data-bs-target="#depositReceiveModal"><i class="bi bi-check-circle me-1"></i>Record Deposit Received<?= $depositPartReceived ? ' (AED ' . number_format($depositStillDue, 2) . ' due)' : '' ?></button>
                     <?php endif; ?>
                     <?php if (in_array($depositStatus, ['received','partially_refunded'], true)): ?>
                     <button class="btn btn-outline-warning btn-sm" data-bs-toggle="modal" data-bs-target="#depositRefundModal"><i class="bi bi-arrow-counterclockwise me-1"></i>Settle deposit</button>
@@ -2120,7 +2169,11 @@ echo $arsWsLifecycleHtml;
                 ?>
                 <hr>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted"><i class="bi bi-shield-lock me-1"></i>Security deposit</span><span class="ars-tabular">AED <?= number_format($depositAmount,2) ?></span></div>
-                <div class="d-flex justify-content-between mb-1"><span class="text-muted small">Deposit status</span><?= arsDepositStatusBadge($depositStatus) ?></div>
+                <div class="d-flex justify-content-between mb-1"><span class="text-muted small">Deposit status</span><?= $depositBadge ?></div>
+                <?php if ($depositPartReceived): ?>
+                <div class="d-flex justify-content-between mb-1"><span class="text-muted small">Received so far</span><span class="ars-tabular">AED <?= number_format($depositReceivedSoFar, 2) ?></span></div>
+                <div class="d-flex justify-content-between mb-1"><span class="text-muted small">Still due</span><span class="text-danger ars-tabular">AED <?= number_format($depositStillDue, 2) ?></span></div>
+                <?php endif; ?>
                 <?php if ($depRefundedAmt > 0.009): ?>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted small">Refunded to guest</span><span class="text-success ars-tabular">AED <?= number_format($depRefundedAmt, 2) ?></span></div>
                 <?php endif; ?>
@@ -2572,7 +2625,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
 <!-- Deposit Receive Modal -->
 <div class="modal fade" id="depositReceiveModal" tabindex="-1">
-    <div class="modal-dialog modal-sm">
+    <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header" style="background:var(--ars-primary);color:#fff">
                 <h5 class="modal-title"><i class="bi bi-shield-lock me-2"></i>Record Deposit Received</h5>
@@ -2580,14 +2633,23 @@ document.addEventListener('DOMContentLoaded', function () {
             </div>
             <div class="modal-body">
                 <div id="depRecModalAlert" class="d-none"></div>
-                <div class="mb-3"><label class="form-label fw-semibold">Amount (AED)</label><input type="number" step="0.01" id="depRecAmount" class="form-control" value="<?= number_format($depositAmount,2,'.','') ?>" readonly></div>
+                <?php $depRecDue = $depositStatus === 'pending' ? $depositStillDue : $depositAmount; ?>
+                <div class="small mb-2">Still due: <strong>AED <?= number_format($depRecDue, 2) ?></strong><?php if ($depositPartReceived): ?> <span class="text-muted">(AED <?= number_format($depositReceivedSoFar, 2) ?> of <?= number_format($depositAmount, 2) ?> received)</span><?php endif; ?></div>
+                <div class="mb-3"><label class="form-label fw-semibold">Amount (AED)</label>
+                    <input type="number" step="0.01" min="0.01" max="<?= number_format($depRecDue, 2, '.', '') ?>" id="depRecAmount" class="form-control" value="<?= number_format($depRecDue, 2, '.', '') ?>" data-due="<?= number_format($depRecDue, 2, '.', '') ?>">
+                    <small class="text-muted">Paid in parts? Enter this payment only (max <?= number_format($depRecDue, 2) ?>).</small></div>
                 <div class="mb-3">
                     <label class="form-label fw-semibold">Method</label>
                     <select id="depRecMethod" class="form-select" data-ars-receipt-method>
                         <option value="cash">Cash</option>
                         <option value="bank_transfer">Bank Transfer</option>
                         <option value="card">Card</option>
+                        <option value="cheque">Cheque</option>
                     </select>
+                </div>
+                <div class="row g-2 mb-3 d-none" id="depRecChequeFields">
+                    <div class="col-6"><label class="form-label fw-semibold">Cheque no. *</label><input type="text" id="depRecChequeNo" class="form-control" maxlength="40"></div>
+                    <div class="col-6"><label class="form-label fw-semibold">Bank <span class="text-muted fw-normal">(optional)</span></label><input type="text" id="depRecChequeBank" class="form-control" maxlength="80"></div>
                 </div>
                 <div class="mb-3">
                     <label class="form-label fw-semibold">Post to GL account (RE) *</label>
@@ -2595,11 +2657,13 @@ document.addEventListener('DOMContentLoaded', function () {
                         <option value="">Select account…</option>
                     </select>
                 </div>
-                <div class="mb-3"><label class="form-label fw-semibold">Date</label><input type="date" id="depRecDate" class="form-control" value="<?= date('Y-m-d') ?>"></div>
+                <div class="mb-3"><label class="form-label fw-semibold">Date received</label><input type="date" id="depRecDate" class="form-control" value="<?= date('Y-m-d') ?>"></div>
+                <div class="mb-1"><label class="form-label fw-semibold">Notes <span class="text-muted fw-normal">(optional)</span></label><textarea id="depRecNotes" class="form-control" rows="2" maxlength="500"></textarea></div>
+                <input type="hidden" id="depRecToken" value="<?= h(bin2hex(random_bytes(8))) ?>">
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="button" class="btn btn-success" data-ars-action="receive-deposit"><i class="bi bi-check-lg me-1"></i>Confirm</button>
+                <button type="button" class="btn btn-success" data-ars-action="receive-deposit"><i class="bi bi-check-lg me-1"></i>Save payment</button>
             </div>
         </div>
     </div>

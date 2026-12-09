@@ -202,13 +202,16 @@ function ars_post_deposit_received(
     float $amount,
     string $method,
     ?int $userId = null,
-    ?string $receiptAccountCode = null
+    ?string $receiptAccountCode = null,
+    array $opts = []
 ): array {
     if (ars_financial_adapter_enabled($conn, (int) ($booking['company_id'] ?? 0))) {
         $r = ars_adapter_receive_deposit($conn, $booking, $amount, $method, [
             'user_id' => $userId,
-            'idempotency_key' => 'deposit:received:' . (int) $booking['id'],
+            // One key per payment when the deposit is paid in parts
+            'idempotency_key' => !empty($opts['idempotency_key']) ? (string) $opts['idempotency_key'] : 'deposit:received:' . (int) $booking['id'],
             'receipt_account_code' => $receiptAccountCode,
+            'memo' => (string) ($opts['memo'] ?? ''),
         ]);
         return [
             'success' => !empty($r['success']),

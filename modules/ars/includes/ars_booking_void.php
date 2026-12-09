@@ -25,6 +25,10 @@ function ars_booking_void_blockers(PDO $conn, array $booking): array {
         $blockers[] = 'Security deposit is still held (AED ' . number_format(ars_deposit_held_remaining($booking), 2)
             . ') — settle it on the Deposit tab first.';
     }
+    if (ars_deposit_is_part_received($booking)) {
+        $blockers[] = 'Part of the security deposit is already received (AED ' . number_format(ars_deposit_received_so_far($booking), 2)
+            . ') — ask Accounts to return or correct it first.';
+    }
 
     $st = $conn->prepare("SELECT * FROM ars_booking_payments WHERE booking_id = ?");
     $st->execute([$bookingId]);
