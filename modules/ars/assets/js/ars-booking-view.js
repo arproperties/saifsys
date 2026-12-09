@@ -879,8 +879,8 @@
     return rows;
   }
 
-  var planLabels = { paid: 'Paid', due: 'Due today', overdue: 'Overdue', upcoming: 'Not due yet' };
-  var planTones = { paid: 'bg-success', due: 'bg-warning text-dark', overdue: 'bg-danger', upcoming: 'bg-light text-muted border' };
+  var planLabels = { paid: 'Paid', due: 'Due today', overdue: 'Overdue', upcoming: 'Not due yet', after_checkout: 'After check-out' };
+  var planTones = { paid: 'bg-success', due: 'bg-warning text-dark', overdue: 'bg-danger', upcoming: 'bg-light text-muted border', after_checkout: 'bg-secondary' };
   // The saved plan's rows as currently listed, or null while previewing.
   var planRowsShown = null;
 
@@ -1464,6 +1464,11 @@
 
   function undoDepositCarryOver(question) {
     depositCarry('undo_deposit_carry_over', {}, question);
+  }
+
+  // Early check-out: decide on the unpaid bill for nights after the guest left
+  function earlyUnusedDecide(action, question) {
+    depositCarry(action, {}, question);
   }
 
   // One deposit recorded on two bookings of a stay: mark which one is the duplicate
@@ -2898,6 +2903,7 @@
   window.carryOverDeposit = carryOverDeposit;
   window.undoDepositCarryOver = undoDepositCarryOver;
   window.markDepositDuplicate = markDepositDuplicate;
+  window.earlyUnusedDecide = earlyUnusedDecide;
   window.reviewLifecycleRequest = reviewLifecycleRequest;
   window.saveInternalNote = saveInternalNote;
   window.showAlert = showAlert;
