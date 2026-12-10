@@ -12,6 +12,7 @@ require_once __DIR__ . '/includes/hr_weekly_off_plans.php';
 require_once __DIR__ . '/includes/hr_attendance_cameras.php';
 require_once __DIR__ . '/includes/hr_attendance_bulk_switch.php';
 require_once __DIR__ . '/includes/hr_attendance_lock.php';
+require_once __DIR__ . '/includes/hr_attendance_sandwich.php';
 require_role(['Owner','Admin','HR'], $conn);
 // Camera arrival/departure photos are staff photos: the HR role only.
 $canSeeCamPhotos = has_role('HR', $conn);
@@ -37,6 +38,7 @@ $attAccept = '.' . implode(',.', hr_attendance_attach_allowed_extensions());
 /* ---------- Quick Actions (POST) ---------- */
 $flash_err = $flash_ok = '';
 $flash_warn = [];
+$sandwichAt = null; // [employee_id, work_date] of a saved change: recheck the days off next to it
 
 // A POST over post_max_size arrives with $_POST and $_FILES both empty, so CSRF
 // would fail first and blame the wrong thing. Check the size before anything.
@@ -99,8 +101,10 @@ if (hr_attendance_post_too_large()) {
                     $empLabel . ' @ ' . $work_date,
                     $me_id ? (int)$me_id : null
                 );
+                $sandwichAt = [$employee_id, $work_date];
             } catch (PDOException $e) {
                 if (strpos($e->getMessage(), 'Duplicate') !== false) {
+                    $sandwichAt = [$employee_id, $work_date];
                     $upd = $conn->prepare("
                         UPDATE attendance
                            SET check_in=?, check_out=?, hours=?, status=?, notes=?, updated_by=?, updated_at=NOW()
@@ -168,6 +172,7 @@ if (hr_attendance_post_too_large()) {
                 // An absent day never carries worked hours: clear them with the status.
                 $u = $conn->prepare("UPDATE attendance SET status=?, notes=?, hours=IF(?, NULL, hours), updated_by=?, updated_at=NOW() WHERE id=?");
                 $u->execute([$new,$note,hr_attendance_no_hours_status($new) ? 1 : 0,$me_id,$id]);
+                $sandwichAt = [(int)$prevRow['employee_id'], (string)$prevRow['work_date']];
 
                 $changeId = hr_attendance_log_status_change(
                     $conn,
@@ -238,6 +243,7 @@ if (hr_attendance_post_too_large()) {
         $conn->prepare("DELETE FROM attendance WHERE id=?")->execute([$id]);
         $flash_ok = 'Attendance row deleted.';
         if ($prevRow) {
+            $sandwichAt = [(int)$prevRow['employee_id'], (string)$prevRow['work_date']];
             $empLabel = trim(($prevRow['full_name'] ?? '') . ' (' . ($prevRow['employee_code'] ?? '') . ')');
             audit_bridge_hr_ops(
                 'attendance_deleted',
@@ -255,6 +261,18 @@ if (hr_attendance_post_too_large()) {
                 $me_id ? (int)$me_id : null
             );
         }
+        }
+    }
+
+    // A weekly off / holiday between two absent (or leave) days counts as absent (or leave).
+    if ($sandwichAt && $flash_err === '') {
+        try {
+            $sw = hr_attendance_sandwich_message(hr_attendance_sandwich_sync_around($conn, $sandwichAt[0], $sandwichAt[1], $me_id ? (int)$me_id : null));
+            if ($sw !== '') {
+                $flash_warn[] = $sw;
+            }
+        } catch (Throwable $e) {
+            $flash_warn[] = 'Saved, but the days off next to it could not be rechecked: ' . $e->getMessage();
         }
     }
 }

@@ -11,6 +11,7 @@ require_once __DIR__ . '/includes/hr_company_scope.php';
 require_once __DIR__ . '/includes/hr_employee_lifecycle.php';
 require_once __DIR__ . '/includes/hr_attendance_bulk_switch.php';
 require_once __DIR__ . '/includes/hr_attendance_lock.php';
+require_once __DIR__ . '/includes/hr_attendance_sandwich.php';
 require_role(['Owner', 'Admin', 'HR'], $conn);
 
 // Bulk Apply switched off for everyone: nothing below runs, not even a POST.
@@ -284,6 +285,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['bulk_apply'])) {
             'Bulk ' . $dateFrom . ' → ' . $dateTo,
             $me_id ? (int)$me_id : null
         );
+
+        // A weekly off / holiday between two absent (or leave) days counts as absent (or leave).
+        if ($created + $updated > 0) {
+            try {
+                $pad = HR_SANDWICH_LOOKAROUND_DAYS;
+                $sw = hr_attendance_sandwich_message(hr_attendance_sandwich_sync(
+                    $conn, $employee_ids,
+                    date('Y-m-d', strtotime($dateFrom . " -$pad days")),
+                    date('Y-m-d', strtotime($dateTo . " +$pad days")),
+                    $me_id ? (int)$me_id : null
+                ));
+                if ($sw !== '') {
+                    $flash_ok .= ' ' . $sw;
+                }
+            } catch (Throwable $e) {
+                $flash_ok .= ' The days off next to these dates could not be rechecked: ' . $e->getMessage();
+            }
+        }
     }
 }
 
