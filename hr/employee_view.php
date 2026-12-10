@@ -2173,6 +2173,49 @@ if ($hasDedRemainingCol) {
   $dedAvail = max(0,$dedIssued-$dedApplied);
 }
 
+// Receipts are one per payment. Payments of each deduction / loan, for the Receipt button on its row.
+$dedPaysById = [];
+foreach ($dedCashSettlements as $s) {
+  $dedPaysById[(int)$s['deduction_id']][] = $s;
+}
+$loanPaysById = [];
+foreach ($loanHistoryRows as $hRow) {
+  if (($hRow['type'] ?? '') === 'loan_settlement' && !empty($hRow['meta']['id']) && !empty($hRow['meta']['loan_id'])) {
+    $loanPaysById[(int)$hRow['meta']['loan_id']][] = $hRow['meta'];
+  }
+}
+// One payment: a Receipt button. Several: a Receipts list, the combined receipt first, then one line per payment.
+$payReceiptBtn = static function (string $type, int $itemId, array $pays): string {
+  if (!$pays) {
+    return '';
+  }
+  $url = static fn(array $s) => 'payment_receipt.php?type=' . $type . '&amp;pay=' . (int)$s['id'];
+  if (count($pays) === 1) {
+    return '<a class="btn btn-sm btn-outline-secondary" href="' . $url($pays[0]) . '" target="_blank" title="Receipt of the payment"><i class="bi bi-receipt me-1"></i>Receipt</a>';
+  }
+  $html = '<div class="dropdown d-inline-block"><button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle pay-receipts-toggle" data-bs-toggle="dropdown" aria-expanded="false" title="A combined receipt, or one receipt for each payment"><i class="bi bi-receipt me-1"></i>Receipts</button><ul class="dropdown-menu dropdown-menu-end">'
+    . '<li><a class="dropdown-item small fw-semibold" href="payment_receipt.php?type=' . $type . '&amp;id=' . $itemId . '" target="_blank">Combined receipt (all ' . count($pays) . ' payments)</a></li>'
+    . '<li><hr class="dropdown-divider"></li>';
+  foreach ($pays as $s) {
+    $html .= '<li><a class="dropdown-item small" href="' . $url($s) . '" target="_blank">'
+      . htmlspecialchars($s['settle_date'] . ' · ' . hr_settle_how($s) . ' · ' . number_format((float)$s['amount'], 2)) . '</a></li>';
+  }
+  return $html . '</ul></div>';
+};
+
+// Loans and Deductions: a dot on the tab while anything is still to pay, and one word beside the heading.
+$tabPayDot = static function (float $outstanding): string {
+  return $outstanding > 0.005
+    ? '<span class="tab-pay-dot" title="AED ' . number_format($outstanding, 2) . ' still to pay" style="display:inline-block;width:8px;height:8px;margin-left:6px;border-radius:50%;background:#dc3545;box-shadow:0 0 0 2px #fff;vertical-align:middle;"></span>'
+    : '';
+};
+$payHeadBadge = static function (float $issued, float $outstanding): string {
+  if ($outstanding > 0.005) {
+    return '<span class="badge text-bg-warning ms-2 align-middle">Pending</span>';
+  }
+  return $issued > 0.005 ? '<span class="badge text-bg-success ms-2 align-middle">Fully paid</span>' : '';
+};
+
 /* ------------------------------------
    POST Handlers for New Features
 ------------------------------------- */
@@ -4780,7 +4823,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
         <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-overtime" type="button">Overtime</button></li>
         <?php endif; ?>
         <li class="nav-item">
-          <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-cashadv" type="button">Loans / Advances</button>
+          <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-cashadv" type="button">Loans / Advances<?= $tabPayDot((float)$cashAvail) ?></button>
         </li>
         <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-bonus" type="button">Bonus</button></li>
         <?php if (!$workerReadOnly): ?>
@@ -4788,7 +4831,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
         <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-bills" type="button">Bills</button></li>
         <?php endif; ?>
         <li class="nav-item">
-          <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-deduct" type="button">Deductions</button>
+          <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-deduct" type="button">Deductions<?= $tabPayDot((float)$dedAvail) ?></button>
         </li>
         <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-assets" type="button">Assets</button></li>
         <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-training" type="button">Training</button></li>
@@ -6138,7 +6181,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
 
                             <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 mb-3">
                               <div>
-                                <h5 class="mb-1">Loans / Salary Advances</h5>
+                                <h5 class="mb-1">Loans / Salary Advances<?= $payHeadBadge((float)$cashIssued, (float)$cashAvail) ?></h5>
                                 <div class="text-muted small">Track issued amounts, payroll deductions, and cash repayments for this employee.</div>
                               </div>
                               <?php if (!$isOwner && !$isWorkerSelfService): ?>
@@ -6189,7 +6232,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                 <div class="col-md-6">
                                   <div class="settle-method border-success-subtle">
                                     <h6><i class="bi bi-cash-coin text-success me-1"></i>Cash repayment (outside payroll)</h6>
-                                    <p class="small text-muted mb-2">Use when the employee <strong>pays cash / transfer</strong> to the company. Click <strong>Record cash repayment</strong> on the loan row, enter the amount received, and save.</p>
+                                    <p class="small text-muted mb-2">Use when the employee <strong>pays cash / transfer</strong> to the company. Click <strong>Record payment</strong> on the loan row, enter the amount received and how it was paid, and save.</p>
                                     <span class="badge bg-light text-success border">Does not change the payslip</span>
                                   </div>
                                 </div>
@@ -6408,9 +6451,14 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                           <?php endif; ?>
                                         </td>
                                         <td>
+                                          <?php if (!$isPending && !$isRejected && in_array($r['status'] ?? '', ['open', 'settled'], true)):
+                                            [$payLabel, $payColor] = hr_pay_status((float)($r['principal'] ?? $r['amount']), $remaining, (string)$r['status']); ?>
+                                          <span class="badge text-bg-<?= $payColor ?>"><?= $payLabel ?></span>
+                                          <?php else: ?>
                                           <span class="badge text-bg-<?= $r['status']==='open'?'primary':($r['status']==='settled'?'success':'secondary') ?>">
                                             <?= htmlspecialchars($r['status'] === 'open' ? 'Open' : ($r['status'] === 'settled' ? 'Settled' : (string)$r['status'])) ?>
                                           </span>
+                                          <?php endif; ?>
                                         </td>
                                         <td class="text-end">
                                           <div class="d-flex flex-wrap justify-content-end gap-1">
@@ -6423,11 +6471,14 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                                 data-remaining="<?= number_format($remaining, 2, '.', '') ?>"
                                                 data-loan-date="<?= htmlspecialchars($r['tx_date'], ENT_QUOTES) ?>"
                                                 data-loan-desc="<?= htmlspecialchars((string)($r['description'] ?? ''), ENT_QUOTES) ?>"
-                                                title="Employee paid cash / transfer — record repayment">
-                                                <i class="bi bi-cash-coin me-1"></i>Record cash repayment
+                                                title="Record a payment: from salary, cash, bank transfer or cheque">
+                                                <i class="bi bi-cash-coin me-1"></i>Record payment
                                               </button>
                                             <?php elseif (($r['status'] ?? '') === 'settled' || $remaining <= 0.005): ?>
                                               <span class="small text-success"><i class="bi bi-check-circle me-1"></i>Fully recovered</span>
+                                            <?php endif; ?>
+                                            <?php if ($canManageLoans && !$isPending && !$isRejected): ?>
+                                              <?= $payReceiptBtn('loan', (int)$r['id'], $loanPaysById[(int)$r['id']] ?? []) ?>
                                             <?php endif; ?>
                                             <?php if ($isOwner): ?>
                                               <?php if ($isPending): ?>
@@ -6463,13 +6514,13 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                   <input type="hidden" name="employee_id" value="<?= (int)$emp['id'] ?>">
                                   <input type="hidden" name="return" value="employee_view.php?id=<?= (int)$emp['id'] ?>#tab-cashadv">
                                   <div class="modal-header">
-                                    <h5 class="modal-title" id="loanCashSettleModalLabel"><i class="bi bi-cash-coin me-2 text-success"></i>Record cash repayment</h5>
+                                    <h5 class="modal-title" id="loanCashSettleModalLabel"><i class="bi bi-cash-coin me-2 text-success"></i>Record payment</h5>
                                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                                   </div>
                                   <div class="modal-body">
                                     <div class="alert alert-light border small mb-3">
-                                      Use this only when the employee <strong>paid cash or bank transfer</strong> to the company.
-                                      This is <strong>not</strong> a payroll deduction — it will not appear on the payslip.
+                                      Choose <strong>From salary</strong> when it was taken from the salary, or how the employee paid the company directly.
+                                      Recording it here does <strong>not</strong> change any payslip. An amount applied in Build Payroll is recorded by itself, so do not enter it again.
                                     </div>
                                     <div class="mb-2 small text-muted" id="loanCashSettleMeta"></div>
                                     <div class="mb-3">
@@ -6482,6 +6533,13 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                       <div class="form-text">Partial repayments are allowed. Cannot exceed outstanding.</div>
                                     </div>
                                     <div class="mb-3">
+                                      <label class="form-label" for="loanCashSettlePaidBy">Paid by</label>
+                                      <select class="form-select" name="paid_by" id="loanCashSettlePaidBy">
+                                        <option value="salary" selected>From salary</option>
+                                        <?php foreach (hr_settle_modes() as $modeKey => $modeLabel): ?><option value="<?= $modeKey ?>"><?= $modeLabel ?></option><?php endforeach; ?>
+                                      </select>
+                                    </div>
+                                    <div class="mb-3">
                                       <label class="form-label" for="loanCashSettleDate">Payment date</label>
                                       <input type="date" class="form-control" name="settle_date" id="loanCashSettleDate" value="<?= date('Y-m-d') ?>" required>
                                     </div>
@@ -6492,7 +6550,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                   </div>
                                   <div class="modal-footer">
                                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                                    <button type="submit" class="btn btn-success">Save cash repayment</button>
+                                    <button type="submit" class="btn btn-success">Save payment</button>
                                   </div>
                                 </form>
                               </div>
@@ -6540,8 +6598,8 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                         <td class="text-nowrap"><?= htmlspecialchars((string)$hRow['date']) ?></td>
                                         <td>
                                           <?= htmlspecialchars((string)$hRow['label']) ?>
-                                          <?php if (($hRow['meta']['method'] ?? '') === 'cash' && !empty($hRow['meta']['id'])): ?>
-                                            · <a href="loan_cash_receipt.php?id=<?= (int)$hRow['meta']['id'] ?>" target="_blank">Receipt</a>
+                                          <?php if ($canManageLoans && ($hRow['type'] ?? '') === 'loan_settlement' && !empty($hRow['meta']['id']) && !empty($hRow['meta']['loan_id'])): ?>
+                                            · <a href="payment_receipt.php?type=loan&amp;pay=<?= (int)$hRow['meta']['id'] ?>" target="_blank">Receipt</a>
                                           <?php endif; ?>
                                         </td>
                                         <td class="text-end"><?= number_format((float)$hRow['amount'], 2) ?></td>
@@ -7077,7 +7135,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                             <div class="card mt-3">
                               <div class="card-body">
                                 <div class="d-flex align-items-center mb-3">
-                                  <h6 class="mb-0">Fines / Deductions</h6>
+                                  <h6 class="mb-0">Fines / Deductions<?= $payHeadBadge((float)$dedIssued, (float)$dedAvail) ?></h6>
                                   <div class="ms-auto small text-muted">
                                     Issued: <strong><?= number_format($dedIssued,2) ?></strong> ·
                                     Applied: <strong><?= number_format($dedApplied,2) ?></strong> ·
@@ -7085,7 +7143,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                   </div>
                                 </div>
 
-                                <?php if($ded_msg): ?><div class="alert <?= preg_match('/not added|not saved|cannot be/', $ded_msg) ? 'alert-warning' : 'alert-success' ?> py-2"><?= htmlspecialchars($ded_msg) ?></div><?php endif; ?>
+                                <?php if($ded_msg): ?><div class="alert <?= preg_match('/not added|not saved|cannot be|exceeds|must be|not found/', $ded_msg) ? 'alert-warning' : 'alert-success' ?> py-2"><?= htmlspecialchars($ded_msg) ?></div><?php endif; ?>
 
                                 <?php if (!$workerReadOnly): ?>
                                 <form method="post" enctype="multipart/form-data" class="row g-2 mb-3">
@@ -7133,25 +7191,28 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                         <th style="width:110px;">Date</th>
                                         <th style="width:110px;">Amount</th>
                                         <th style="width:100px;">Remaining</th>
+                                        <th style="width:120px;">Status</th>
                                         <th style="width:120px;">Type</th>
                                         <th>Notes</th>
                                         <?php if ($canManageLoans && hr_adj_ready($conn, 'deduction')): ?>
                                         <th style="min-width:170px;">Attachments</th>
                                         <?php endif; ?>
-                                        <th style="width:200px;" class="text-end">Actions</th>
+                                        <th style="min-width:250px;" class="text-end">Actions</th>
                                       </tr>
                                     </thead>
                                     <tbody>
                                     <?php if(!$dedRows): ?>
-                                      <tr><td colspan="<?= ($canManageLoans && hr_adj_ready($conn, 'deduction')) ? 7 : 6 ?>" class="text-center text-muted py-3">No entries.</td></tr>
+                                      <tr><td colspan="<?= ($canManageLoans && hr_adj_ready($conn, 'deduction')) ? 8 : 7 ?>" class="text-center text-muted py-3">No entries.</td></tr>
                                     <?php else: foreach($dedRows as $r):
                                       $dedRem = isset($r['remaining_balance']) ? (float)$r['remaining_balance'] : (float)$r['amount'];
                                       if (($r['settle_status'] ?? '') === 'settled') $dedRem = 0;
+                                      [$payLabel, $payColor] = hr_pay_status((float)$r['amount'], (float)$dedRem, (string)($r['settle_status'] ?? 'open'));
                                     ?>
                                       <tr>
                                         <td><?= htmlspecialchars($r['tx_date']) ?></td>
                                         <td><?= number_format($r['amount'],2) ?></td>
                                         <td><?= number_format($dedRem, 2) ?></td>
+                                        <td><span class="badge text-bg-<?= $payColor ?>"><?= $payLabel ?></span></td>
                                         <td><span class="badge <?= ($r['dtype'] ?? '') === 'bill_excess' ? 'bg-warning text-dark' : 'bg-secondary' ?>"><?= htmlspecialchars(str_replace('_', ' ', (string)$r['dtype'])) ?></span></td>
                                         <td><?= htmlspecialchars($r['notes'] ?? '') ?></td>
                                         <?php if ($canManageLoans && hr_adj_ready($conn, 'deduction')): ?>
@@ -7185,16 +7246,18 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                         </td>
                                         <?php endif; ?>
                                         <td class="text-end">
-                                          <?php if (!$workerReadOnly && $dedRem > 0.005): ?>
-                                            <form method="post" action="loan_settle_cash.php" class="d-inline-flex gap-1 align-items-center me-1">
-                                              <?php csrf_field(); ?>
-                                              <input type="hidden" name="type" value="deduction">
-                                              <input type="hidden" name="id" value="<?= (int)$r['id'] ?>">
-                                              <input type="hidden" name="employee_id" value="<?= (int)$emp['id'] ?>">
-                                              <input type="hidden" name="settle_date" value="<?= date('Y-m-d') ?>">
-                                              <input type="number" step="0.01" min="0.01" max="<?= number_format($dedRem,2,'.','') ?>" name="amount" class="form-control form-control-sm" style="width:90px" placeholder="Cash" required>
-                                              <button class="btn btn-sm btn-outline-success">Cash</button>
-                                            </form>
+                                          <?php if (!$workerReadOnly && $dedRem > 0.005 && ($r['settle_status'] ?? 'open') === 'open'): ?>
+                                            <button type="button" class="btn btn-sm btn-success"
+                                              data-bs-toggle="modal" data-bs-target="#dedPayModal"
+                                              data-ded-id="<?= (int)$r['id'] ?>"
+                                              data-remaining="<?= number_format($dedRem, 2, '.', '') ?>"
+                                              data-ded-meta="<?= htmlspecialchars(ucfirst(str_replace('_', ' ', (string)$r['dtype'])) . ' · ' . $r['tx_date'] . (trim((string)($r['notes'] ?? '')) !== '' ? ' · ' . $r['notes'] : ''), ENT_QUOTES) ?>"
+                                              title="Record a payment: from salary, cash, bank transfer or cheque">
+                                              <i class="bi bi-cash-coin me-1"></i>Record payment
+                                            </button>
+                                          <?php endif; ?>
+                                          <?php if ($canManageLoans): ?>
+                                            <?= $payReceiptBtn('deduction', (int)$r['id'], $dedPaysById[(int)$r['id']] ?? []) ?>
                                           <?php endif; ?>
                                           <?php if (!$workerReadOnly): ?>
                                           <form method="post" class="d-inline" onsubmit="return confirm('Delete this entry?')">
@@ -7212,20 +7275,92 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                   </table>
                                 </div>
 
+                                <?php if (!$workerReadOnly): ?>
+                                <!-- Record a payment made directly by the employee (shared by all rows) -->
+                                <div class="modal fade" id="dedPayModal" tabindex="-1" aria-labelledby="dedPayModalLabel" aria-hidden="true">
+                                  <div class="modal-dialog">
+                                    <form method="post" action="loan_settle_cash.php" class="modal-content">
+                                      <?php csrf_field(); ?>
+                                      <input type="hidden" name="type" value="deduction">
+                                      <input type="hidden" name="id" id="dedPayId" value="">
+                                      <input type="hidden" name="employee_id" value="<?= (int)$emp['id'] ?>">
+                                      <input type="hidden" name="return" value="employee_view.php?id=<?= (int)$emp['id'] ?>#tab-deduct">
+                                      <div class="modal-header">
+                                        <h5 class="modal-title" id="dedPayModalLabel"><i class="bi bi-cash-coin me-2 text-success"></i>Record payment</h5>
+                                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                                      </div>
+                                      <div class="modal-body">
+                                        <div class="alert alert-light border small mb-3">
+                                          Choose <strong>From salary</strong> when it was taken from the salary, or how the employee paid the company directly.
+                                          Recording it here does <strong>not</strong> change any payslip. An amount applied in Build Payroll is recorded by itself, so do not enter it again.
+                                        </div>
+                                        <div class="mb-2 small text-muted" id="dedPayMeta"></div>
+                                        <div class="mb-3">
+                                          <label class="form-label">Still to pay</label>
+                                          <div class="form-control-plaintext fw-semibold" id="dedPayRemaining">—</div>
+                                        </div>
+                                        <div class="mb-3">
+                                          <label class="form-label" for="dedPayAmount">Amount received (AED)</label>
+                                          <input type="number" step="0.01" min="0.01" class="form-control" name="amount" id="dedPayAmount" required>
+                                          <div class="form-text">The full amount marks it Paid. A smaller amount marks it Partially paid.</div>
+                                        </div>
+                                        <div class="mb-3">
+                                          <label class="form-label" for="dedPayPaidBy">Paid by</label>
+                                          <select class="form-select" name="paid_by" id="dedPayPaidBy">
+                                            <option value="salary" selected>From salary</option>
+                                        <?php foreach (hr_settle_modes() as $modeKey => $modeLabel): ?><option value="<?= $modeKey ?>"><?= $modeLabel ?></option><?php endforeach; ?>
+                                          </select>
+                                        </div>
+                                        <div class="mb-3">
+                                          <label class="form-label" for="dedPayDate">Payment date</label>
+                                          <input type="date" class="form-control" name="settle_date" id="dedPayDate" value="<?= date('Y-m-d') ?>" required>
+                                        </div>
+                                        <div class="mb-0">
+                                          <label class="form-label" for="dedPayNotes">Notes (optional)</label>
+                                          <input type="text" class="form-control" name="notes" id="dedPayNotes" maxlength="200" placeholder="e.g. transfer reference, received by">
+                                        </div>
+                                      </div>
+                                      <div class="modal-footer">
+                                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                                        <button type="submit" class="btn btn-success">Save payment</button>
+                                      </div>
+                                    </form>
+                                  </div>
+                                </div>
+                                <script>
+                                (function () {
+                                  var modal = document.getElementById('dedPayModal');
+                                  if (!modal) return;
+                                  modal.addEventListener('show.bs.modal', function (event) {
+                                    var btn = event.relatedTarget;
+                                    if (!btn) return;
+                                    var rem = btn.getAttribute('data-remaining') || '0';
+                                    document.getElementById('dedPayId').value = btn.getAttribute('data-ded-id') || '';
+                                    document.getElementById('dedPayMeta').textContent = btn.getAttribute('data-ded-meta') || '';
+                                    document.getElementById('dedPayRemaining').textContent = Number(rem).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' AED';
+                                    var amount = document.getElementById('dedPayAmount');
+                                    amount.max = rem;
+                                    amount.value = rem;
+                                  });
+                                })();
+                                </script>
+                                <?php endif; ?>
+
                                 <hr class="my-4">
                                 <h6 class="fw-semibold mb-2">Settlement history</h6>
                                 <p class="text-muted small">Payroll applications and cash settlements. Remaining balance is reduced by either method.</p>
                                 <?php if ($dedCashSettlements): ?>
                                 <div class="table-responsive mb-3">
                                   <table class="table table-sm table-bordered mb-0">
-                                    <thead class="table-light"><tr><th>Date</th><th>Method</th><th class="text-end">Amount</th><th>Notes</th></tr></thead>
+                                    <thead class="table-light"><tr><th>Date</th><th>Method</th><th class="text-end">Amount</th><th>Notes</th><?php if ($canManageLoans): ?><th class="text-end">Receipt</th><?php endif; ?></tr></thead>
                                     <tbody>
                                     <?php foreach ($dedCashSettlements as $s): ?>
                                       <tr>
                                         <td><?= htmlspecialchars($s['settle_date']) ?></td>
-                                        <td><?= htmlspecialchars($s['method']) ?></td>
+                                        <td><?= htmlspecialchars(hr_settle_how($s)) ?></td>
                                         <td class="text-end"><?= number_format((float)$s['amount'], 2) ?></td>
                                         <td><?= htmlspecialchars($s['notes'] ?? '') ?></td>
+                                        <?php if ($canManageLoans): ?><td class="text-end"><a href="payment_receipt.php?type=deduction&amp;pay=<?= (int)$s['id'] ?>" target="_blank">Receipt</a></td><?php endif; ?>
                                       </tr>
                                     <?php endforeach; ?>
                                     </tbody>
@@ -9495,6 +9630,14 @@ function switchToTab(tabId) {
         window.location.hash = tabId;
     }
 }
+
+// Receipts list on a loan / deduction row: drawn over the page, so the scrolling table does not cut it off.
+document.addEventListener('DOMContentLoaded', function () {
+    if (!window.bootstrap) return;
+    document.querySelectorAll('.pay-receipts-toggle').forEach(function (el) {
+        new bootstrap.Dropdown(el, { popperConfig: { strategy: 'fixed' } });
+    });
+});
 
 // Profile tabs: the bar shows the ticked tabs; More lists every tab, to open it
 // or tick it onto the bar. A view choice kept in this browser (localStorage).

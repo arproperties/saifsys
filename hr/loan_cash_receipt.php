@@ -76,7 +76,7 @@ echo hr_ui_page_header(
 <div class="receipt">
   <div class="d-flex justify-content-between align-items-start mb-3">
     <div>
-      <h5 class="mb-1">Loan repayment — cash received</h5>
+      <h5 class="mb-1">Loan repayment — <?= h(strtolower(hr_settle_how($r))) ?> received</h5>
       <div class="text-muted small">Paid directly by the employee. Not deducted from salary.</div>
     </div>
     <div class="text-end small">
@@ -91,6 +91,7 @@ echo hr_ui_page_header(
     <div class="line"><span>Loan note</span><span><?= h($r['loan_desc']) ?></span></div>
   <?php endif; ?>
   <div class="line"><span>Balance before</span><span>AED <?= lcr_nf($balanceBefore) ?></span></div>
+  <div class="line"><span>Paid by</span><span><?= h(hr_settle_how($r)) ?></span></div>
   <div class="line align-items-center"><span>Amount received</span><span class="amount">AED <?= lcr_nf($r['amount']) ?></span></div>
   <div class="line"><span>Balance after</span><span><strong>AED <?= lcr_nf($balanceAfter) ?></strong></span></div>
   <?php if (!empty($r['notes'])): ?>

@@ -51,6 +51,42 @@ function hr_deduction_settlements_table_ready(PDO $conn): bool
     return (bool)$ready;
 }
 
+/** Ways an employee can pay a loan or deduction directly, not from salary. */
+function hr_settle_modes(): array
+{
+    return ['cash' => 'Cash', 'bank' => 'Bank transfer', 'cheque' => 'Cheque'];
+}
+
+/**
+ * How one payment (a settlement row) was made, in words. A direct payment keeps
+ * method 'cash' whatever its form, and its note starts with the form when it is not cash.
+ */
+function hr_settle_how(array $s): string
+{
+    if (($s['method'] ?? '') === 'payroll') {
+        return 'From salary';
+    }
+    $modes = hr_settle_modes();
+    foreach (['bank', 'cheque'] as $k) {
+        if (stripos((string)($s['notes'] ?? ''), $modes[$k]) === 0) {
+            return $modes[$k];
+        }
+    }
+    return $modes['cash'];
+}
+
+/** Paid / Partially paid / Unpaid for a loan or deduction: [label, Bootstrap colour]. */
+function hr_pay_status(float $amount, float $remaining, string $state = 'open'): array
+{
+    if ($state === 'void') {
+        return ['Void', 'secondary'];
+    }
+    if ($state === 'settled' || $remaining <= 0.005) {
+        return ['Paid', 'success'];
+    }
+    return $remaining < $amount - 0.005 ? ['Partially paid', 'warning'] : ['Unpaid', 'secondary'];
+}
+
 /**
  * Initialize installment fields after approve / create open loan.
  */
@@ -367,7 +403,7 @@ function hr_loan_history_rows(PDO $conn, int $employeeId): array
             $rows[] = [
                 'type' => 'loan_settlement',
                 'date' => $s['settle_date'],
-                'label' => 'Settled via ' . $s['method'],
+                'label' => $s['method'] === 'payroll' ? 'Settled via payroll' : 'Paid by ' . strtolower(hr_settle_how($s)),
                 'amount' => (float)$s['amount'],
                 'meta' => $s,
             ];
