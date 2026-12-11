@@ -103,6 +103,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     syncBuildingFloors($conn, $id, $totalFloors);
                     $success = "Building updated successfully";
                 }
+                // Makani + sub-land number (migrations/re_buildings_makani_number.sql). Skipped until the columns exist.
+                $bid = $_POST['action'] === 'add' ? ($newBuildingId ?? 0) : $id;
+                try {
+                    if ($bid && $conn->query("SHOW COLUMNS FROM re_buildings LIKE 'subland_number'")->fetch()) {
+                        $conn->prepare("UPDATE re_buildings SET makani_number = ?, subland_number = ? WHERE id = ? AND company_id = ?")
+                            ->execute([mb_substr(trim($_POST['makani_number'] ?? ''), 0, 50) ?: null,
+                                       mb_substr(trim($_POST['subland_number'] ?? ''), 0, 100) ?: null, $bid, $currentCompanyId]);
+                    }
+                } catch (Throwable $e) {
+                    error_log('building makani/subland save failed (run migrations/re_buildings_makani_number.sql): ' . $e->getMessage());
+                }
             }
         } elseif ($_POST['action'] === 'delete') {
             $id = (int)$_POST['id'];
@@ -263,6 +274,16 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                             <div class="col-md-6 mb-3">
                                 <label class="form-label">Plot Number</label>
                                 <input type="text" class="form-control" name="plot_number" id="plotNumber" placeholder="Plot Number">
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">Makani Number</label>
+                                <input type="text" class="form-control" name="makani_number" id="makaniNumber" maxlength="50" placeholder="10-digit Makani (plate at the gate)">
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">Sub-Land Number <small class="text-muted">(optional)</small></label>
+                                <input type="text" class="form-control" name="subland_number" id="sublandNumber" maxlength="100" placeholder="Only if the plot is divided">
                             </div>
                         </div>
                         <div class="row">
@@ -448,6 +469,8 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                 document.getElementById('buildingAddress').value = building.address || '';
                 document.getElementById('dewaPremises').value = building.dewa_premises || '';
                 document.getElementById('plotNumber').value = building.plot_number || '';
+                document.getElementById('makaniNumber').value = building.makani_number || '';
+                document.getElementById('sublandNumber').value = building.subland_number || '';
                 document.getElementById('landlordName').value = building.landlord_name || '';
                 document.getElementById('managedBy').value = building.managed_by || '';
                 document.getElementById('buildingFloors').value = building.total_floors || '';
