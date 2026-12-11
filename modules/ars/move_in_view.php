@@ -25,11 +25,6 @@ $mi = amp_record($conn, $arsCompanyId, $bookingId, 'in');
 $lastCancelled = !$mi ? amp_record($conn, $arsCompanyId, $bookingId, 'in', true) : null;
 $canManage = amp_can_manage($conn);
 $money = static fn($v) => number_format((float)$v, 2) . ' AED';
-// A deposit taken in USD / EUR: in its own currency, with the AED value beside it
-$depMoney = static function ($v) use ($b, $money): string {
-    $fx = ars_deposit_in_currency($b, (float)$v);
-    return $fx !== '' ? $fx . ' (' . $money($v) . ')' : $money($v);
-};
 $today = amp_today();
 
 ars_shell_begin([
@@ -112,7 +107,7 @@ echo amp_page_css();
             <span><span class="k">Initiated</span><?= h(date('d M Y H:i', strtotime($mi['created_at']))) ?></span>
             <span><span class="k">Booking check-in</span><?= h(date('d M Y', strtotime($b['check_in']))) ?></span>
             <span><span class="k">Move-in date</span><?= h(date('d M Y', strtotime($mi['key_handover_date'] ?: $b['check_in']))) ?></span>
-            <span><span class="k">Deposit</span><?= $pay['deposit']['required'] ? h($depMoney($pay['deposit']['amount'])) . ' · ' . h(ucwords(str_replace('_', ' ', $pay['deposit']['status']))) : 'None' ?></span>
+            <span><span class="k">Deposit</span><?= $pay['deposit']['required'] ? h($money($pay['deposit']['amount'])) . ' · ' . h(ucwords(str_replace('_', ' ', $pay['deposit']['status']))) : 'None' ?></span>
             <span><span class="k">Stay total</span><?= h($money($pay['first']['total'])) ?> · paid <?= h($money($pay['first']['paid'])) ?></span>
         </div>
         <?php $miDate = (string)($mi['key_handover_date'] ?: $b['check_in']); $miNote = amp_move_in_date_note($b, $miDate); ?>
@@ -134,7 +129,7 @@ echo amp_page_css();
     <!-- 1 Payment -->
     <div class="amp-card" data-ms="1"><div class="amp-h"><span><i class="bi bi-cash-coin me-1"></i>Payment</span><?= re_move_ui_pill($st['done'][1] ? 'Done' : 'To do', $st['done'][1] ? 'success' : 'primary') ?></div><div class="amp-b">
         <div class="amp-row <?= $pay['deposit']['done'] ? 'ok' : '' ?>"><span class="ic"><i class="bi <?= $pay['deposit']['done'] ? 'bi-check-lg' : 'bi-shield-lock' ?>"></i></span>
-            <div class="flex-grow-1"><div class="fw-semibold">Security deposit</div><div class="small text-muted"><?= $pay['deposit']['required'] ? h($depMoney($pay['deposit']['amount'])) . ' · ' . h(ucwords(str_replace('_', ' ', $pay['deposit']['status']))) : 'No security deposit on this booking' ?></div></div>
+            <div class="flex-grow-1"><div class="fw-semibold">Security deposit</div><div class="small text-muted"><?= $pay['deposit']['required'] ? h($money($pay['deposit']['amount'])) . ' · ' . h(ucwords(str_replace('_', ' ', $pay['deposit']['status']))) : 'No security deposit on this booking' ?></div></div>
             <?= re_move_ui_pill($pay['deposit']['done'] ? ($pay['deposit']['required'] ? 'Received' : 'Not required') : 'Not received', $pay['deposit']['done'] ? 'success' : 'warning') ?></div>
         <div class="amp-row <?= $pay['first']['done'] ? 'ok' : '' ?>"><span class="ic"><i class="bi <?= $pay['first']['done'] ? 'bi-check-lg' : 'bi-cash-coin' ?>"></i></span>
             <div class="flex-grow-1"><div class="fw-semibold">First stay payment</div><div class="small text-muted">Paid <?= h($money($pay['first']['paid'])) ?> of <?= h($money($pay['first']['total'])) ?> · balance <?= h($money($pay['first']['balance'])) ?></div></div>
@@ -142,7 +137,7 @@ echo amp_page_css();
         <div class="small mb-2"><a href="booking_view.php?id=<?= $bookingId ?>" target="_blank"><i class="bi bi-box-arrow-up-right"></i> Record the payment or the deposit on the booking</a></div>
         <?php if (!empty($mi['payment_override'])): ?>
             <?php if (!$pay['deposit']['done']): ?>
-                <div class="alert alert-danger small py-2 mb-2"><i class="bi bi-exclamation-octagon-fill"></i> <strong>Security deposit outstanding: <?= h($depMoney($pay['deposit']['amount'])) ?>.</strong> Payment was confirmed manually, so the keys can be handed over without the deposit. Collect it on the booking's Deposit tab.</div>
+                <div class="alert alert-danger small py-2 mb-2"><i class="bi bi-exclamation-octagon-fill"></i> <strong>Security deposit outstanding: <?= h($money($pay['deposit']['amount'])) ?>.</strong> Payment was confirmed manually, so the keys can be handed over without the deposit. Collect it on the booking's Deposit tab.</div>
             <?php endif; ?>
             <div class="alert alert-info small py-2 mb-0"><i class="bi bi-person-check"></i> Confirmed manually <?= h(date('d M Y H:i', strtotime($mi['payment_override_at']))) ?>. Reason: <?= h($mi['payment_override_reason']) ?>
                 <?php if ($canManage && !$locked && empty($mi['keys_handed_over'])): ?><button type="button" class="btn btn-link btn-sm p-0 ms-1" onclick="ampPostReload('payment_override', {value: 0})">Remove</button><?php endif; ?></div>
@@ -150,7 +145,7 @@ echo amp_page_css();
             <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="collapse" data-bs-target="#ampOverride"><i class="bi bi-person-check"></i> Confirm manually</button>
             <form class="collapse mt-2" id="ampOverride" onsubmit="event.preventDefault(); ampPostReload('payment_override', {value: 1, reason: this.reason.value, ack_deposit: this.ack_deposit && this.ack_deposit.checked ? 1 : 0}, this.querySelector('button'));">
                 <?php if (!$pay['deposit']['done']): ?>
-                    <div class="alert alert-warning small py-2 mb-2"><i class="bi bi-exclamation-triangle-fill"></i> <strong>The security deposit (<?= h($depMoney($pay['deposit']['amount'])) ?>) is not received.</strong> Once the keys are handed over it is much harder to collect, and nothing covers damages at move-out.
+                    <div class="alert alert-warning small py-2 mb-2"><i class="bi bi-exclamation-triangle-fill"></i> <strong>The security deposit (<?= h($money($pay['deposit']['amount'])) ?>) is not received.</strong> Once the keys are handed over it is much harder to collect, and nothing covers damages at move-out.
                         <div class="form-check mt-1"><input class="form-check-input" type="checkbox" name="ack_deposit" value="1" id="ampAckDep" required><label class="form-check-label" for="ampAckDep">I confirm the keys may be handed over before the deposit is received.</label></div></div>
                 <?php endif; ?>
                 <div class="input-group"><input type="text" name="reason" class="form-control" maxlength="500" required placeholder="Reason, e.g. Paid in cash, receipt not entered yet"><button class="btn btn-primary" type="submit">Confirm payment</button></div>
