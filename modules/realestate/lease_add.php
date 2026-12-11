@@ -1948,6 +1948,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             
             $conn->commit();
 
+            // Gents Camp labour contract fields (printed on the contract only; never used in any amount).
+            // Columns come from migrations/re_camp_contract_gents.sql; skipped until it has run.
+            if (isset($_POST['camp_contract_fields'])) {
+                try {
+                    if ($conn->query("SHOW COLUMNS FROM re_leases LIKE 'camp_charges'")->fetch()) {
+                        require_once __DIR__ . '/includes/contract_v2_helper.php';
+                        $ppr = max(0, min(50, (int)($_POST['persons_per_room'] ?? 0)));
+                        $conn->prepare("UPDATE re_leases SET persons_per_room = ?, trade_licence_no = ?, guarantor_name = ?, guarantor_eid = ?, camp_charges = ? WHERE id = ? AND company_id = ?")
+                            ->execute([
+                                $ppr > 0 ? $ppr : null,
+                                mb_substr(trim((string)($_POST['trade_licence_no'] ?? '')), 0, 100) ?: null,
+                                mb_substr(trim((string)($_POST['guarantor_name'] ?? '')), 0, 200) ?: null,
+                                mb_substr(trim((string)($_POST['guarantor_eid'] ?? '')), 0, 50) ?: null,
+                                contract_v2_camp_charges_from_post($_POST),
+                                (int)$leaseId, $currentCompanyId,
+                            ]);
+                    }
+                } catch (Throwable $e) {
+                    error_log('camp contract fields save failed (run migrations/re_camp_contract_gents.sql): ' . $e->getMessage());
+                }
+            }
+
             // Audit History (fail-safe; does not affect lease save)
             try {
                 require_once __DIR__ . '/../../includes/audit_bridge.php';
@@ -2929,7 +2951,9 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                         <div class="col-md-6 mb-3">
                             <label class="form-label">Contract Template</label>
                             <?php
-                            $templates = $conn->prepare("SELECT id, template_name, template_type FROM re_contract_templates WHERE company_id = ? AND is_active = 1 ORDER BY template_name");
+                            $tplCodeCol = false;
+                            try { $tplCodeCol = (bool)$conn->query("SHOW COLUMNS FROM re_contract_templates LIKE 'template_code'")->fetch(); } catch (Throwable $e) { $tplCodeCol = false; }
+                            $templates = $conn->prepare("SELECT id, template_name, template_type" . ($tplCodeCol ? ", template_code" : ", NULL AS template_code") . " FROM re_contract_templates WHERE company_id = ? AND is_active = 1 ORDER BY template_name");
                             $templates->execute([$currentCompanyId]);
                             $templates = $templates->fetchAll(PDO::FETCH_ASSOC);
                             ?>
@@ -2937,7 +2961,7 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                                 <select name="template_id" id="templateSelect" class="form-select">
                                     <option value="">-- No Template --</option>
                                     <?php foreach ($templates as $tpl): ?>
-                                        <option value="<?= $tpl['id'] ?>" <?= ($lease && $lease['template_id'] == $tpl['id']) ? 'selected' : '' ?>>
+                                        <option value="<?= $tpl['id'] ?>" data-template-code="<?= h($tpl['template_code'] ?? '') ?>" <?= ($lease && $lease['template_id'] == $tpl['id']) ? 'selected' : '' ?>>
                                             <?= h($tpl['template_name']) ?> (<?= ucfirst($tpl['template_type']) ?>)
                                         </option>
                                     <?php endforeach; ?>
@@ -2951,6 +2975,65 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                             </small>
                         </div>
                     </div>
+                    <?php
+                    require_once __DIR__ . '/includes/contract_v2_helper.php';
+                    $campVal = function (string $k) use ($lease) {
+                        if (isset($_POST[$k])) return (string)$_POST[$k];
+                        return $lease ? (string)($lease[$k] ?? '') : '';
+                    };
+                    $campSaved = $lease ? (json_decode((string)($lease['camp_charges'] ?? ''), true) ?: []) : [];
+                    ?>
+                    <div id="campContractFields" class="border rounded p-3 mb-3 bg-light d-none">
+                        <input type="hidden" name="camp_contract_fields" value="1" disabled>
+                        <h6 class="mb-2">Camp Contract <small class="text-muted fw-normal">Printed on the contract only; not invoiced or posted.</small></h6>
+                        <div class="row">
+                            <div class="col-md-3 mb-3">
+                                <label class="form-label">Persons per Room *</label>
+                                <input type="number" class="form-control" name="persons_per_room" min="1" max="50" value="<?= h($campVal('persons_per_room')) ?>">
+                            </div>
+                            <div class="col-md-3 mb-3">
+                                <label class="form-label">Trade Licence No.</label>
+                                <input type="text" class="form-control" name="trade_licence_no" maxlength="100" value="<?= h($campVal('trade_licence_no')) ?>">
+                            </div>
+                            <div class="col-md-3 mb-3">
+                                <label class="form-label">Guarantor Name</label>
+                                <input type="text" class="form-control" name="guarantor_name" maxlength="200" value="<?= h($campVal('guarantor_name')) ?>">
+                            </div>
+                            <div class="col-md-3 mb-3">
+                                <label class="form-label">Guarantor Emirates ID</label>
+                                <input type="text" class="form-control" name="guarantor_eid" maxlength="50" value="<?= h($campVal('guarantor_eid')) ?>" placeholder="784-XXXX-XXXXXXX-X">
+                            </div>
+                        </div>
+                        <div class="small text-muted mb-2">Guarantor is needed when the tenant is a company and the annual rent is over AED 100,000.</div>
+                        <div class="fw-semibold small mb-2">Annex F - Fines and Charges (AED). Leave blank for the default.</div>
+                        <div class="row">
+                            <?php foreach (contract_v2_camp_charge_defs() as $ck => $cd):
+                                $cv = $_POST['camp_charge_' . $ck] ?? ($campSaved[$ck] ?? '');
+                            ?>
+                            <div class="col-md-3 mb-3">
+                                <label class="form-label small"><?= h($cd[0]) ?> <small class="text-muted">(<?= h($cd[2]) ?>)</small></label>
+                                <input type="number" step="0.01" min="0" class="form-control form-control-sm" name="camp_charge_<?= h($ck) ?>"
+                                       value="<?= h((string)$cv) ?>" placeholder="<?= $cd[3] === null ? '295 x rooms if blank' : 'Default ' . number_format($cd[3]) ?>">
+                            </div>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+                    <script>
+                    (function () {
+                        function refreshCampBox() {
+                            const sel = document.getElementById('templateSelect');
+                            const box = document.getElementById('campContractFields');
+                            if (!sel || !box) return;
+                            const opt = sel.options[sel.selectedIndex];
+                            const on = !!(opt && (opt.getAttribute('data-template-code') || '').indexOf('_lab_v2') !== -1);
+                            box.classList.toggle('d-none', !on);
+                            box.querySelector('input[name="camp_contract_fields"]').disabled = !on;
+                        }
+                        document.addEventListener('change', function (e) { if (e.target && e.target.id === 'templateSelect') refreshCampBox(); });
+                        document.addEventListener('DOMContentLoaded', refreshCampBox);
+                        refreshCampBox();
+                    })();
+                    </script>
                     
                     <div class="mb-3">
                         <label class="form-label">Renewal Terms</label>
@@ -3454,7 +3537,7 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                     }
                 }
                 const low = String(ut).toLowerCase();
-                const commercial = ['commercial','shop','retail','office','warehouse','showroom','business'].some(k => low.includes(k));
+                const commercial = ['commercial','shop','retail','office','warehouse','showroom','business','food_court'].some(k => low.includes(k));
                 row.classList.toggle('d-none', !commercial);
                 if (!commercial) {
                     const cb = document.getElementById('vatApplicableOnRent');
@@ -3544,7 +3627,7 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                     }
                 }
                 const utLow = String(primaryUt).toLowerCase();
-                const isCommercial = ['commercial','shop','retail','office','warehouse','showroom','business'].some(k => utLow.includes(k));
+                const isCommercial = ['commercial','shop','retail','office','warehouse','showroom','business','food_court'].some(k => utLow.includes(k));
                 const vatOnRent = isCommercial && !!document.getElementById('vatApplicableOnRent')?.checked;
                 let vatDistributionType = document.getElementById('vatDistributionType')?.value || 'first_installment';
                 if (!['first_installment','split_installments','separate_payment'].includes(vatDistributionType)) {

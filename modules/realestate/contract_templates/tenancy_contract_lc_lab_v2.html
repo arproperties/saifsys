@@ -1,0 +1,1422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<title>LABOUR ACCOMMODATION TENANCY CONTRACT</title>
+<!-- template_code: tenancy_contract_lc_lab_v2 (labour accommodation, Ladies Camp) v2.2, Arabic drafted 11 Dec 2026 (tools/contract/gents_camp_arabic.py, Legal to review): owner's camp clause pack 11 Dec 2026 (tools/contract/review/build_camp_v2_2.py). Built from the Ayla residential v2.
+     Company tenant renting rooms for its own workers; rooms listed in Annex E. Clause numbers are filled at render time. -->
+<style>
+html, body {
+    margin: 0;
+    padding: 0;
+}
+body {
+    font-family: dejavusans, sans-serif;
+    font-size: 10.5px;
+    line-height: 1.45;
+    color: #000;
+    background: #fff;
+}
+table {
+    border-collapse: collapse;
+    border-spacing: 0;
+}
+.contract-title {
+    margin: 0 0 18px 0;
+}
+.contract-title h1 {
+    font-size: 16px;
+    font-weight: bold;
+    text-align: center;
+    margin: 0 0 8px 0;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+.contract-title h2 {
+    font-size: 15px;
+    font-weight: bold;
+    text-align: center;
+    margin: 0 0 10px 0;
+    direction: rtl;
+    font-family: dejavusans, sans-serif;
+}
+.date-plot-table {
+    width: 100%;
+    margin-bottom: 18px;
+    font-size: 10.5px;
+    font-weight: bold;
+}
+.date-plot-table td {
+    width: 50%;
+    vertical-align: top;
+}
+.plot-no {
+    text-align: left;
+    padding-left: 5px;
+}
+.date-section {
+    text-align: right;
+    padding-right: 5px;
+}
+.contract-details {
+    width: 100%;
+    table-layout: fixed;
+    margin-bottom: 18px;
+}
+.contract-details td {
+    padding: 5px 6px;
+    vertical-align: middle;
+    font-size: 10px;
+}
+.contract-details .label {
+    width: 35%;
+    text-align: left;
+    font-weight: bold;
+    padding-right: 8px;
+}
+.contract-details .value {
+    width: 30%;
+    text-align: center;
+    font-weight: normal;
+    border-bottom: 1px solid #000;
+    padding-bottom: 2px;
+}
+.contract-details .label-ar {
+    width: 35%;
+    text-align: right;
+    font-weight: bold;
+    direction: rtl;
+    padding-left: 8px;
+    font-family: dejavusans, sans-serif;
+}
+.clauses-section {
+    margin-top: 7px;
+    margin-bottom: 7px;
+}
+.clauses-title-table {
+    width: 100%;
+    table-layout: fixed;
+    margin-bottom: 8px;
+}
+.clauses-title-table td {
+    vertical-align: top;
+}
+.clauses-title-en {
+    width: 50%;
+    font-size: 11px;
+    font-weight: bold;
+    text-align: left;
+    padding: 0 14px 8px 0;
+    border-right: 1px solid #cfcfcf;
+}
+.clauses-title-ar {
+    width: 50%;
+    font-size: 11px;
+    font-weight: bold;
+    text-align: right;
+    direction: rtl;
+    padding: 0 0 8px 14px;
+    font-family: dejavusans, sans-serif;
+}
+.clauses-table {
+    width: 100%;
+    table-layout: fixed;
+}
+.clause-row {
+    page-break-inside: avoid;
+}
+.clause-col-en {
+    width: 50%;
+    vertical-align: top;
+    border-right: 1px solid #cfcfcf;
+    padding: 9px 14px 9px 0;
+}
+.clause-col-ar {
+    width: 50%;
+    vertical-align: top;
+    padding: 9px 0 9px 14px;
+    direction: rtl;
+    text-align: right;
+    font-family: dejavusans, sans-serif;
+}
+.clause-inner {
+    width: 100%;
+    table-layout: fixed;
+}
+.clause-inner td {
+    vertical-align: top;
+}
+.num-en {
+    width: 28px;
+    font-size: 10px;
+    line-height: 1.55;
+    font-weight: bold;
+    text-align: left;
+    padding-right: 6px;
+    white-space: nowrap;
+}
+.txt-en {
+    font-size: 10px;
+    line-height: 1.55;
+    text-align: left;
+}
+.num-ar {
+    width: 28px;
+    font-size: 10px;
+    line-height: 1.55;
+    font-weight: bold;
+    text-align: right;
+    padding-left: 6px;
+    white-space: nowrap;
+    direction: rtl;
+    font-family: dejavusans, sans-serif;
+}
+.txt-ar {
+    font-size: 10px;
+    line-height: 1.55;
+    text-align: right;
+    direction: rtl;
+    font-family: dejavusans, sans-serif;
+}
+.remarks-section {
+    margin-top: 12px;
+    border-top: 1px solid #000;
+    padding-top: 8px;
+    page-break-inside: avoid;
+}
+.remarks-title {
+    font-size: 11px;
+    font-weight: bold;
+    margin-bottom: 3px;
+    text-transform: uppercase;
+}
+.remarks-line {
+    border-bottom: 1px solid #000;
+    height: 18px;
+}
+.remarks-line-spaced {
+    border-bottom: 1px solid #000;
+    height: 18px;
+    margin-top: 8px;
+    margin-bottom: 8px;
+}
+.remarks-contact {
+    width: 100%;
+    margin-bottom: 10px;
+}
+.remarks-contact td {
+    width: 50%;
+    vertical-align: bottom;
+    padding: 4px 8px 6px 0;
+}
+.contact-label {
+    font-weight: bold;
+    font-size: 10px;
+}
+.contact-value {
+    border-bottom: 1px solid #000;
+    height: 18px;
+    font-size: 10px;
+}
+.remarks-email {
+    width: 100%;
+    margin-bottom: 8px;
+}
+.remarks-email td {
+    vertical-align: bottom;
+}
+.undertake-en {
+    margin-top: 8px;
+    text-align: center;
+    font-size: 10.5px;
+    margin-bottom: 4px;
+}
+.undertake-ar {
+    text-align: center;
+    direction: rtl;
+    font-family: dejavusans, sans-serif;
+}
+.signature-section {
+    margin-top: 10px;
+    page-break-inside: avoid;
+}
+.signature-table {
+    width: 100%;
+    margin-top: 10px;
+    table-layout: fixed;
+}
+.signature-table td {
+    width: 50%;
+    vertical-align: top;
+}
+.signature-left {
+    padding-right: 25px;
+}
+.signature-right {
+    padding-left: 25px;
+}
+.signature-label {
+    font-weight: bold;
+    margin-bottom: 8px;
+    font-size: 10.5px;
+}
+.signature-line {
+    border-bottom: 1px solid #000;
+    height: 40px;
+}
+.signature-image {
+    max-width: 180px;
+    max-height: 70px;
+    display: block;
+}
+
+.ar-pending {
+    color: #b00020;
+    font-weight: bold;
+    font-size: 9.5px;
+}
+.guarantor-name {
+    font-size: 9.5px;
+    margin-top: 3px;
+}
+.annex-page {
+    page-break-before: always;
+}
+.annex-title {
+    font-size: 14px;
+    font-weight: bold;
+    text-align: center;
+    margin: 0 0 4px 0;
+}
+.annex-sub {
+    font-size: 9.5px;
+    text-align: center;
+    margin-bottom: 12px;
+}
+.annex-h {
+    font-weight: bold;
+    font-size: 10px;
+    margin: 8px 0 3px 0;
+}
+.annex-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 6px;
+}
+.annex-table th {
+    background: #eeeeee;
+    border: 1px solid #555;
+    padding: 3px 4px;
+    font-size: 9px;
+    text-align: left;
+}
+.annex-table td {
+    border: 1px solid #555;
+    padding: 3px 4px;
+    font-size: 9px;
+    height: 13px;
+}
+.annex-table td.c { text-align: center; }
+.annex-table td.r { text-align: right; }
+.annex-total td { font-weight: bold; }
+.annex-kv { width: 100%; margin-bottom: 6px; }
+.annex-kv td.k { width: 35%; font-weight: bold; padding: 4px 0; }
+.annex-kv td.v { border-bottom: 1px solid #000; }
+.annex-note { font-size: 9px; margin-top: 6px; }
+.annex-ar-pending { text-align: center; margin: 0 0 4px 0; }
+.annex-intro { font-size: 9.5px; margin: 0 0 10px 0; text-align: justify; }
+.annex-cat td { background: #f3f3f3; font-weight: bold; }
+.annex-sign-table { width: 100%; margin-top: 16px; page-break-inside: avoid; }
+.annex-sign-label { width: 30%; font-weight: bold; font-size: 10px; }
+.annex-sign-gap { width: 3%; }
+.annex-sign-line { width: 30%; border-bottom: 1px solid #000; height: 30px; }
+.annex-sign-sub { width: 30%; font-size: 8.5px; color: #444; padding-top: 2px; }
+.sig-line-table { width: 100%; }
+.sig-line-td { border-bottom: 1px solid #000; height: 40px; vertical-align: bottom; }
+</style>
+</head>
+<body>
+
+<div class="contract-title">
+    <h2 dir="rtl">وثيقة ايجار</h2>
+    <h1>LABOUR ACCOMMODATION TENANCY CONTRACT</h1>
+</div>
+
+<table class="date-plot-table" cellpadding="0" cellspacing="0" border="0">
+    <tr>
+        <td class="plot-no">Lease No.: {{LEASE_NUMBER}}</td>
+        <td class="date-section">Date: {{TODAY_DATE}}</td>
+    </tr>
+</table>
+
+<table class="contract-details" cellpadding="0" cellspacing="0" border="0">
+    <tr>
+        <td class="label">Landlord name:</td>
+        <td class="value">{{LANDLORD_NAME}}</td>
+        <td class="label-ar" dir="rtl">المؤجر:</td>
+    </tr>
+    <tr>
+        <td class="label">Tenant name:</td>
+        <td class="value">{{TENANT_NAME}}</td>
+        <td class="label-ar" dir="rtl">المستأجر:</td>
+    </tr>
+    <tr>
+        <td class="label">Subject of Tenancy:</td>
+        <td class="value">{{PROPERTY_NAME}}</td>
+        <td class="label-ar" dir="rtl">موضوع الايجار:</td>
+    </tr>
+    <tr>
+        <td class="label">Period of Tenancy:</td>
+        <td class="value">{{START_DATE}} - {{END_DATE}}</td>
+        <td class="label-ar" dir="rtl">مدة الايجار:</td>
+    </tr>
+    <tr>
+        <td class="label">DLD Land No. / Sub-Land No.:</td>
+        <td class="value">{{LAND_NO}} / {{SUBLAND_NO}}</td>
+        <td class="label-ar" dir="rtl">رقم الأرض / رقم الأرض الفرعية:</td>
+    </tr>
+    <tr>
+        <td class="label">Makani No.:</td>
+        <td class="value">{{MAKANI_NO}}</td>
+        <td class="label-ar" dir="rtl">رقم مكاني:</td>
+    </tr>
+    <tr>
+        <td class="label">Premises No (DEWA):</td>
+        <td class="value">As per Annex E</td>
+        <td class="label-ar" dir="rtl">رقم عداد الكهرباء:</td>
+    </tr>
+    <tr>
+        <td class="label">Rooms:</td>
+        <td class="value">{{ROOM_COUNT}} room(s), listed in Annex E</td>
+        <td class="label-ar" dir="rtl">الغرف:</td>
+    </tr>
+    <tr>
+        <td class="label">Persons per Room (max):</td>
+        <td class="value">{{PERSONS_PER_ROOM}}</td>
+        <td class="label-ar" dir="rtl">الحد الأقصى للأشخاص في الغرفة:</td>
+    </tr>
+    <tr>
+        <td class="label">Maximum Persons (total):</td>
+        <td class="value">{{MAX_PERSONS_TOTAL}}</td>
+        <td class="label-ar" dir="rtl">الحد الأقصى الإجمالي للأشخاص:</td>
+    </tr>
+    <tr>
+        <td class="label">Trade Licence No.:</td>
+        <td class="value">{{TRADE_LICENCE_NO}}</td>
+        <td class="label-ar" dir="rtl">رقم الرخصة التجارية:</td>
+    </tr>
+    <tr>
+        <td class="label">Rent:</td>
+        <td class="value">AED {{ANNUAL_RENT}}</td>
+        <td class="label-ar" dir="rtl">قيمة الايجار:</td>
+    </tr>
+    <tr>
+        <td class="label">Terms of Payment:</td>
+        <td class="value">{{PAYMENT_SUMMARY}}</td>
+        <td class="label-ar" dir="rtl">اقساط الدفع:</td>
+    </tr>
+    <tr>
+        <td class="label">Security Deposit:</td>
+        <td class="value">AED {{SECURITY_DEPOSIT}}</td>
+        <td class="label-ar" dir="rtl">وديعة التامين:</td>
+    </tr>
+</table>
+
+<div class="clauses-section">
+    <table class="clauses-title-table" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+            <td class="clauses-title-en">Conditions Mutually Agreed Upon as Under:</td>
+            <td class="clauses-title-ar" dir="rtl">الشروط المتفق عليها كما يلي:</td>
+        </tr>
+    </table>
+
+    <table class="clauses-table" cellpadding="0" cellspacing="0" border="0">
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:ident}}.</td>
+                        <td class="txt-en"><b>Identification of the Leased Premises.</b> The Leased Premises are identified, and shall be identified in the same way in this Contract, the Ejari registration, the DEWA account and every notice issued under this Contract, as follows: DLD Land Number {{LAND_NO}}, Sub-Land Number {{SUBLAND_NO}}, Building/Camp Name {{CAMP_NAME}}, Makani Number {{MAKANI_NO}}, and the rooms with their DEWA premises numbers listed in Annex E. The Tenant acknowledges having inspected and accepted the Leased Premises as so described. If the registered property identifiers change during the Term (for example after a sub-division, re-numbering or a Dubai Municipality update), the Landlord shall notify the Tenant in writing within thirty (30) days, and any notice served using the then-current registered identifiers remains valid notwithstanding any earlier description in this Contract. No notice, claim or defence may be invalidated solely because it uses the premises' then-current official identifiers in place of an earlier or incomplete description.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>تحديد العين المؤجرة.</b> تُحدَّد العين المؤجرة، ويجب أن تُحدَّد بالطريقة ذاتها في هذا العقد وفي تسجيل "إيجاري" وحساب هيئة كهرباء ومياه دبي وفي كل إخطار يصدر بموجب هذا العقد، على النحو التالي: رقم الأرض لدى دائرة الأراضي والأملاك {{LAND_NO}}، رقم الأرض الفرعية {{SUBLAND_NO}}، اسم المبنى/السكن {{CAMP_NAME}}، رقم مكاني {{MAKANI_NO}}، والغرف وأرقام عداداتها لدى هيئة كهرباء ومياه دبي المبيّنة في الملحق (هـ). ويقر المستأجر بأنه عاين العين المؤجرة وقبلها بالوصف المذكور. وفي حال تغيّر البيانات العقارية المسجلة خلال مدة العقد (كأن يكون ذلك نتيجة تقسيم أو إعادة ترقيم أو تحديث من بلدية دبي)، يلتزم المؤجر بإخطار المستأجر كتابياً خلال ثلاثين (30) يوماً، ويظل أي إخطار صادر وفقاً للبيانات المسجلة السارية وقت صدوره صحيحاً بصرف النظر عن أي وصف سابق في هذا العقد. ولا يجوز إبطال أي إخطار أو مطالبة أو دفع لمجرد استخدامه البيانات الرسمية السارية للعين المؤجرة بدلاً من وصف سابق أو غير مكتمل.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant, upon signing this Lease Agreement, acknowledges having received the Leased Premises and its appurtenances in the condition recorded in the signed Move-In Inspection Report attached as Annex B, which both Parties acknowledge as the agreed record of the condition of the Leased Premises at handover, in accordance with the terms set forth herein. The Tenant further undertakes to return the Leased Premises to the Landlord or their authorized representative upon the expiration or termination of the lease term, in the same condition as received, subject to normal wear and tear resulting from ordinary use. This clause is in accordance with Law No. (26) of 2007 Regulating the Relationship between Landlords and Tenants in the Emirate of Dubai, and its amendments.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">يقر المستأجر بتوقيعه على هذا العقد بأنه تسلّم العين المؤجرة وملحقاتها بالحالة المثبتة في تقرير معاينة الاستلام الموقّع والمرفق بوصفه الملحق (ب)، والذي يقر الطرفان بأنه السجل المتفق عليه لحالة العين المؤجرة عند التسليم، وفقاً للشروط الواردة في هذا العقد. كما يتعهد المستأجر بإعادة العين المؤجرة إلى المؤجر أو من ينوب عنه عند انتهاء مدة الإيجار أو إنهائه، بالحالة ذاتها التي تسلّمها بها، مع مراعاة الاستهلاك العادي الناتج عن الاستعمال المألوف. ويأتي هذا البند وفقاً لأحكام القانون رقم (26) لسنة 2007 بشأن تنظيم العلاقة بين مؤجري ومستأجري العقارات في إمارة دبي وتعديلاته.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">Upon vacating the Leased Premises, the Tenant undertakes to return the property in good condition, similar to its condition at the commencement of the lease, subject to normal wear and tear. The Tenant shall be responsible, at their own expense, for repairing or restoring any damage, breakages, loss, unauthorized additions, or alterations made to the property during the lease term. If the Tenant fails to carry out the necessary repairs, the Landlord shall have the right to assess the condition of the property through their maintenance team after handover and charge the Tenant the full cost of repair based on such assessment.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">يتعهد المستأجر، عند إخلاء العين المؤجرة، بإعادتها إلى المالك وهي في حالة جيدة ومماثلة للحالة التي كانت عليها عند بدء عقد الإيجار، مع مراعاة الاستهلاك العادي الناتج عن الاستخدام المعتاد. كما يلتزم المستأجر بإصلاح أو تحمل تكلفة إصلاح أي أضرار، أو كسور، أو فقدان، أو تغييرات، أو إضافات غير مصرح بها طرأت على العين المؤجرة خلال فترة الإيجار، وذلك على نفقته الخاصة. وفي حال عدم قيام المستأجر بهذه الإصلاحات، يحق للمالك تقييم الأضرار من خلال فريق الصيانة الخاص به بعد استلام العقار، وتحميل المستأجر كامل تكلفة الإصلاح وفقًا للتقييم.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant shall not affix carpets, flooring, or any installations within the Leased Premises using adhesives or any other materials that may cause damage to the flooring or the structural integrity of the property. The Tenant is further prohibited from carrying out any alterations, internal works, or installing signs, written letters, trademarks, or any visual or moving displays inside or on the Leased Premises without obtaining the Landlord’s prior written consent. Upon the expiration or termination of the lease term, the Tenant shall be obligated to remove all such additions or modifications made during the lease period and restore the Leased Premises to its original condition as it was at the commencement of the lease. The Tenant shall bear the full cost of such removal and any necessary repairs resulting from said alterations, without the need for formal notice from the Landlord. The Landlord shall have the right to deduct the cost of such removal and/or repairs from the security deposit held, without prejudice to the Landlord’s right to claim any additional amounts should the cost of restoration exceed the deposit, in accordance with the applicable laws and regulations in the Emirate of Dubai.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">يلتزم المستأجر بعدم تثبيت أو لصق السجاد أو أي أرضيات أو تركيبات داخل العين المؤجرة باستخدام المواد اللاصقة أو غيرها من الوسائل التي قد تُحدث ضرراً بالأرضيات أو البنية التحتية للعقار، كما لا يجوز له إجراء أي تعديلات أو أعمال داخلية أو تركيب لافتات أو حروف مكتوبة أو علامات تجارية أو أي عروض مرئية أو متحركة داخل أو على العين المؤجرة، إلا بعد الحصول على موافقة خطية مسبقة من المؤجر. وعند انتهاء مدة الإيجار، يلتزم المستأجر بإزالة جميع الإضافات أو التعديلات التي قام بها، وإعادة العين المؤجرة إلى حالتها الأصلية التي كانت عليها عند بدء العلاقة الإيجارية، مع إصلاح أي ضرر ناتج عن تلك التعديلات على نفقته الخاصة، وذلك دون الحاجة إلى توجيه إنذار رسمي من المؤجر. ويحق للمؤجر، في حال عدم التزام المستأجر بذلك، خصم التكاليف اللازمة للإصلاح أو الإزالة من مبلغ التأمين المودع لديه، دون الإخلال بحقه في المطالبة بأية مبالغ إضافية إن لزم الأمر، وفقاً لأحكام القوانين المعمول بها في إمارة دبي.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:maint}}.</td>
+                        <td class="txt-en"><b>Maintenance and repairs.</b><br>(a) The Tenant shall bear the cost of any repair up to AED {{MINOR_REPAIR_THRESHOLD}} ({{MINOR_REPAIR_THRESHOLD_WORDS}} Dirhams) per incident arising from its own use of the Leased Premises and, irrespective of cost, the repair of any damage caused by the misuse or negligence of its workers or of persons it admits to the Leased Premises.<br>(b) The Landlord is responsible for structural repairs and for the shared air-conditioning, electrical and water systems serving the camp, and shall respond to a written defect report within twenty-four (24) hours for an urgent fault (no cooling, no water, no power) and within seven (7) days otherwise.<br>(c) The Tenant shall report defects in writing (by email to the Landlord's notice email or through the Landlord's maintenance application) and shall not carry out its own repairs to shared systems, or engage third-party contractors for them, without the Landlord's prior written consent.<br>(d) The Tenant may not withhold, deduct or set off rent on account of a maintenance or utility complaint, whether or not it is resolved within the above times; its remedy is a claim before the Rental Disputes Centre.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الصيانة والإصلاحات.</b><br>(أ) يتحمل المستأجر تكلفة أي إصلاح بحد أقصى {{MINOR_REPAIR_THRESHOLD}} درهم لكل حادثة ناشئة عن استعماله للعين المؤجرة، كما يتحمل، أياً كانت التكلفة، إصلاح أي ضرر ناتج عن سوء استعمال أو إهمال عماله أو الأشخاص الذين يسمح لهم بدخول العين المؤجرة.<br>(ب) يكون المؤجر مسؤولاً عن الإصلاحات الإنشائية وعن أنظمة التكييف والكهرباء والمياه المشتركة التي تخدم السكن، ويلتزم بالاستجابة لأي بلاغ كتابي عن عطل خلال أربع وعشرين (24) ساعة في حالة العطل الطارئ (انقطاع التبريد أو المياه أو الكهرباء)، وخلال سبعة (7) أيام في غير ذلك.<br>(ج) يلتزم المستأجر بالإبلاغ عن الأعطال كتابياً (بالبريد الإلكتروني إلى بريد الإخطارات الخاص بالمؤجر أو من خلال تطبيق الصيانة الخاص بالمؤجر)، ولا يجوز له إجراء أي إصلاحات للأنظمة المشتركة بنفسه أو التعاقد مع مقاولين من الغير بشأنها دون موافقة كتابية مسبقة من المؤجر.<br>(د) لا يجوز للمستأجر حبس الأجرة أو خصم أي جزء منها أو إجراء مقاصة عليها بسبب أي شكوى تتعلق بالصيانة أو المرافق، سواء تمت معالجتها خلال المدد المذكورة أعلاه أم لا، وسبيله في ذلك رفع دعوى أمام مركز فض المنازعات الإيجارية.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">On the handover date, both Parties shall jointly complete and sign the Move-In Inspection Report (Annex B), recording the condition of each room and fitting with dated photographs, the meter readings (DEWA, cooling, gas) and a list of any non-original fittings and whether the Tenant accepts their maintenance. A Move-Out Inspection Report (Annex C) shall be completed jointly on the day the keys are returned, following the same room order. Where the Tenant declines to attend or sign, the Landlord's report, witnessed by a second representative and sent to the Tenant's notice address the same day, shall be the record. Both the Landlord and the Tenant shall retain a copy of these reports and commit to documenting any remarks or modifications to the condition of the leased premises throughout the lease term.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">في تاريخ التسليم، يقوم الطرفان معاً بإعداد وتوقيع تقرير معاينة الاستلام (الملحق ب)، مع إثبات حالة كل غرفة وكل تجهيز بصور مؤرخة، وقراءات العدادات (الكهرباء والمياه والتبريد والغاز)، وقائمة بأي تجهيزات غير أصلية وما إذا كان المستأجر يقبل صيانتها. ويُعد تقرير معاينة التسليم عند الإخلاء (الملحق ج) من الطرفين معاً في يوم إعادة المفاتيح، وبالترتيب ذاته للغرف. وإذا امتنع المستأجر عن الحضور أو التوقيع، يُعتد بتقرير المؤجر المشهود عليه من ممثل ثانٍ والمرسل إلى عنوان الإخطارات الخاص بالمستأجر في اليوم ذاته. ويحتفظ كل من المؤجر والمستأجر بنسخة من هذه التقارير، ويلتزمان بتوثيق أي ملاحظات أو تغييرات على حالة العين المؤجرة طوال مدة الإيجار.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:entry}}.</td>
+                        <td class="txt-en"><b>Landlord's right of entry.</b> The Landlord, and its authorised representatives or contractors, may enter the Leased Premises to inspect, carry out maintenance, verify compliance with this Contract, or respond to a fire, safety or utility issue, on twenty-four (24) hours' written or verbal notice to the Tenant's supervisor under Clause {{REF:cleaning}}, or without notice where there is an emergency or an immediate risk to life, property or compliance. During the last sixty (60) days before the end of the Term, the Landlord may also enter, on reasonable notice, to show the Leased Premises to a prospective tenant, buyer or valuer. The Tenant shall ensure its supervisor and workers do not obstruct any entry permitted under this Clause.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>حق المؤجر في الدخول.</b> يجوز للمؤجر وممثليه أو مقاوليه المفوّضين دخول العين المؤجرة لغرض المعاينة أو إجراء الصيانة أو التحقق من الالتزام بهذا العقد أو معالجة أي مسألة تتعلق بالحريق أو السلامة أو المرافق، وذلك بإخطار كتابي أو شفهي يوجَّه إلى مشرف المستأجر المنصوص عليه في البند {{REF:cleaning}} قبل أربع وعشرين (24) ساعة، أو دون إخطار في حالات الطوارئ أو عند وجود خطر مباشر على الأرواح أو الممتلكات أو الالتزام بالأنظمة. وخلال الستين (60) يوماً الأخيرة من مدة العقد، يجوز للمؤجر أيضاً الدخول بإخطار معقول لعرض العين المؤجرة على مستأجر أو مشترٍ أو مثمّن محتمل. ويلتزم المستأجر بضمان عدم قيام مشرفه أو عماله بإعاقة أي دخول مسموح به بموجب هذا البند.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en"><b>Landlord's furniture.</b> Beds, mattresses, lockers and other items supplied by the Landlord are listed in Annex B. The Tenant pays for any item lost or damaged.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>أثاث المؤجر.</b> الأسرّة والمراتب والخزائن وغيرها من الأغراض التي يوفرها المؤجر مبيّنة في الملحق (ب). ويتحمل المستأجر قيمة أي غرض يُفقد أو يتلف.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant shall not install any television antenna, satellite dish, or similar equipment within or outside the Leased Premises, including on walls, roofs, or balconies, without obtaining the prior written consent of the Landlord. In the event that the Tenant proceeds with such installations without the required approval, the Landlord or its authorized representative shall have the right to remove the unauthorized installations without prior notice to the Tenant. All related costs, including removal, repair, and any resulting damages, shall be borne solely by the Tenant, without prejudice to the Landlord’s right to pursue further legal action in accordance with the applicable laws and regulations of the Emirate of Dubai.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">لا يجوز للمستأجر تركيب هوائي تلفزيون أو طبق استقبال (ستالايت) أو أي تجهيزات مشابهة داخل أو خارج العين المؤجرة، بما في ذلك على الجدران أو الأسطح أو الشرفات، دون الحصول على موافقة خطية مسبقة من المالك. وفي حال قيام المستأجر بأي تركيب دون الحصول على هذه الموافقة، يحق للمالك أو من ينوب عنه إزالة تلك التركيبات دون إشعار مسبق للمستأجر، وتحميله كافة التكاليف والنفقات المترتبة على الإزالة أو الإصلاح أو أي أضرار ناجمة عنها، دون الإخلال بحق المالك في اتخاذ أي إجراءات قانونية إضافية وفق القوانين المعمول بها في إمارة دبي.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:fire}}.</td>
+                        <td class="txt-en"><b>No cooking in rooms, electrical appliances and fire safety.</b> The Tenant shall ensure its workers cook only in the kitchen areas the Landlord has designated, and shall not permit cooking, gas cylinders, open flames, heaters or uninsulated electrical cooking equipment in any room or sleeping area. The Tenant shall not install, or permit its workers to install, any unauthorised electrical wiring, socket, extension board or appliance, and shall not store flammable material or any item that blocks a corridor, stairwell, fire exit, fire extinguisher, hose reel, alarm panel or other fire-fighting or life-safety equipment. The Tenant shall comply with the Dubai Civil Defence and Dubai Municipality fire-safety requirements for labour accommodation, cooperate with the Landlord's fire-safety inspections and drills, and shall not tamper with, disconnect or obstruct any smoke detector, fire alarm or sprinkler. If the Landlord identifies a breach of this Clause, the Tenant shall correct it within twenty-four (24) hours of written notice. Given the risk to life, a breach of this Clause is a material breach entitling the Landlord to pursue eviction and all other remedies under this Contract and Law No. 26 of 2007 as amended, without a prior warning.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>منع الطهي في الغرف، والأجهزة الكهربائية، والسلامة من الحريق.</b> يلتزم المستأجر بضمان أن يقتصر طهي عماله على مناطق المطبخ التي يحددها المؤجر لهذا الغرض، وألا يسمح بالطهي أو باسطوانات الغاز أو اللهب المكشوف أو السخانات أو أجهزة الطهي الكهربائية غير المعزولة في أي غرفة أو مكان للنوم. ولا يجوز للمستأجر أن يركّب، أو يسمح لعماله بتركيب، أي أسلاك أو مقابس أو لوحات توصيل أو أجهزة كهربائية غير مصرّح بها، ولا أن يخزّن أي مواد قابلة للاشتعال أو أي شيء يسد أو يعيق الممرات أو السلالم أو مخارج الطوارئ أو طفايات الحريق أو بكرات الخراطيم أو لوحات الإنذار أو غيرها من معدات مكافحة الحريق والسلامة. ويلتزم المستأجر بمتطلبات السلامة من الحريق الصادرة عن الدفاع المدني في دبي وبلدية دبي والخاصة بسكن العمال، وبالتعاون في عمليات التفتيش والتدريب على السلامة من الحريق التي يجريها المؤجر، ولا يجوز له العبث بأي كاشف دخان أو جهاز إنذار حريق أو رشاش مياه أو فصله أو إعاقته. وإذا رصد المؤجر أي مخالفة لهذا البند، يلتزم المستأجر بتصحيحها خلال أربع وعشرين (24) ساعة من الإخطار الكتابي. ونظراً للخطر على الأرواح، تُعد مخالفة هذا البند إخلالاً جوهرياً يخوّل المؤجر الحق في طلب الإخلاء وسائر الحقوق المقررة بموجب هذا العقد والقانون رقم (26) لسنة 2007 بشأن تنظيم العلاقة بين مؤجري ومستأجري العقارات في إمارة دبي وتعديلاته، دون الحاجة إلى إنذار مسبق.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant must not remove any fixtures (e.g., wiring, pipes, or sanitary fittings) if it would damage the property. If this obligation is breached, the Landlord may claim the full cost of repairs and compensation, in line with Dubai laws and may escalate the matter to the Dubai Rental Disputes Center or other relevant authorities.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">يتعهد المستأجر بعدم إزالة أي من التركيبات المثبتة أو المدمجة في الجدران (مثل الأسلاك الكهربائية، أنابيب المياه، التركيبات الصحية) إذا كان ذلك سيؤدي إلى ضرر في هيكل أو تشطيبات العين المؤجرة. وفي حال الإخلال، يحق للمؤجر المطالبة بالتعويض الكامل عن الأضرار والخسائر المباشرة أو التبعية، وفقًا للقوانين السارية في إمارة دبي، ودون المساس بحقوقه في اللجوء للجهات المختصة.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant shall not carry out any substantial repairs or modifications to the leased premises without the prior written consent of the Landlord. Any unauthorized work shall be considered a breach of this agreement and shall entitle the Landlord to claim damages.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">لا يجوز للمستأجر تنفيذ أي تعديلات أو إصلاحات جوهرية في العين المؤجرة دون الحصول على موافقة خطية مسبقة من المؤجر، وأي مخالفة تُعد خرقًا صريحًا للعقد وتخول المؤجر المطالبة بالتعويض.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:rent}}.</td>
+                        <td class="txt-en"><b>Rent, payment and returned cheques.</b><br>(a) The Tenant shall pay the rent on the due dates set out in the Payment Schedule (Annex A). The cheque dates in Annex A are the due dates of the respective instalments.<br>(b) Upon any change of payee, bank account or cheque instructions, the Landlord shall give the Tenant the new instructions in writing within five (5) working days. If the Tenant cannot issue or deliver cheques to the new payee within that period for a reason attributable to the Landlord, the Tenant shall instead pay the rent then due by bank transfer to the IBAN last notified in writing, within seven (7) days, and that payment is treated as timely payment of rent.<br>(c) The Tenant may not withhold, delay or set off any rent on account of a maintenance, service or other dispute; any such claim shall be pursued separately before the Rental Disputes Centre and does not suspend the Tenant's obligation to pay.<br>(d) If any cheque issued by the Tenant is returned unpaid for any reason (insufficient funds, signature mismatch, stop-payment instruction, closed account or otherwise), the Tenant shall, within seven (7) days of the Landlord's written notice:<br>&nbsp;&nbsp;&nbsp;&nbsp;(i) replace the full amount of the returned cheque by bank transfer, cash or manager's cheque;<br>&nbsp;&nbsp;&nbsp;&nbsp;(ii) reimburse the Landlord's actual bank return charge, as shown on the bank's debit advice; and<br>&nbsp;&nbsp;&nbsp;&nbsp;(iii) pay the Returned Cheque Handling Cost stated in Annex F for each returned cheque. The Parties agree that this is the cost of the Landlord's staff time and administration in handling a returned cheque (bank follow-up, contacting the Tenant, collecting the replacement and issuing notices); it is a reimbursement of cost and not a penalty.<br>(e) If the Tenant does not settle in full within that period, the Landlord may serve notice through a Notary Public or registered mail, including under Article 25(1)(a) of Law No. 26 of 2007 as amended, and pursue collection and any other remedy available under this Contract and the law, including presenting the returned cheque for execution where the law allows. The Tenant shall also reimburse the Landlord's actual costs of the notice and of collection, including Notary Public, courier and registered-mail charges and advocate's fees, against the Landlord's invoices.<br>(f) After any cheque is returned, the Landlord may require the remaining rent to be paid by manager's cheque, bank transfer or direct debit, and the Tenant shall comply.<br>(g) The Landlord's acceptance of a replacement cheque or of a partial payment is on account only and does not extend any due date, waive any notice already served, or waive any right of the Landlord.<br>(h) The amounts in (d) and (e) may be invoiced and, if unpaid, deducted from the security deposit under Clause {{REF:deposit}}. The Tenant may not withhold, deduct or set them off against any dispute or counterclaim. This paragraph survives the expiry or termination of this Contract.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الأجرة والسداد والشيكات المرتجعة.</b><br>(أ) يلتزم المستأجر بسداد الأجرة في مواعيد الاستحقاق المبيّنة في جدول الدفعات (الملحق أ). وتُعد تواريخ الشيكات الواردة في الملحق (أ) مواعيد استحقاق الأقساط المعنية.<br>(ب) عند أي تغيير في الجهة المستفيدة أو الحساب البنكي أو تعليمات الشيكات، يلتزم المؤجر بتزويد المستأجر بالتعليمات الجديدة كتابياً خلال خمسة (5) أيام عمل. وإذا تعذّر على المستأجر إصدار الشيكات للجهة المستفيدة الجديدة أو تسليمها إليها خلال تلك المدة لسبب يعود إلى المؤجر، يلتزم المستأجر بدلاً من ذلك بسداد الأجرة المستحقة حينئذ بتحويل بنكي إلى آخر رقم حساب مصرفي دولي (IBAN) أُخطر به كتابياً، خلال سبعة (7) أيام، ويُعد هذا السداد سداداً للأجرة في موعدها.<br>(ج) لا يجوز للمستأجر حبس أي أجرة أو تأخيرها أو إجراء مقاصة عليها بسبب أي نزاع يتعلق بالصيانة أو الخدمات أو غير ذلك، ويتعين رفع أي مطالبة من هذا القبيل بصورة مستقلة أمام مركز فض المنازعات الإيجارية، ولا يوقف ذلك التزام المستأجر بالسداد.<br>(د) إذا ارتد أي شيك صادر عن المستأجر دون صرف لأي سبب (عدم كفاية الرصيد، أو عدم مطابقة التوقيع، أو أمر بإيقاف الصرف، أو إغلاق الحساب، أو غير ذلك)، يلتزم المستأجر خلال سبعة (7) أيام من إخطار المؤجر الكتابي بما يلي:<br>&nbsp;&nbsp;&nbsp;&nbsp;(1) سداد كامل قيمة الشيك المرتجع بتحويل بنكي أو نقداً أو بشيك مصرفي مصدق؛<br>&nbsp;&nbsp;&nbsp;&nbsp;(2) تعويض المؤجر عن رسوم الارتجاع الفعلية التي يتقاضاها البنك، وفقاً لإشعار الخصم الصادر عن البنك؛<br>&nbsp;&nbsp;&nbsp;&nbsp;(3) سداد "تكلفة معالجة الشيك المرتجع" المبيّنة في الملحق (و) عن كل شيك مرتجع. ويتفق الطرفان على أن هذه التكلفة هي مقابل وقت موظفي المؤجر وأعماله الإدارية في معالجة الشيك المرتجع (المتابعة مع البنك، والتواصل مع المستأجر، وتحصيل البديل، وإصدار الإخطارات)، وأنها تعويض عن تكلفة وليست غرامة.<br>(هـ) إذا لم يقم المستأجر بالسداد الكامل خلال تلك المدة، يجوز للمؤجر توجيه إخطار عن طريق الكاتب العدل أو البريد المسجل، بما في ذلك وفقاً للمادة 25(1)(أ) من القانون رقم (26) لسنة 2007 وتعديلاته، ومتابعة التحصيل وأي سبيل آخر متاح بموجب هذا العقد والقانون، بما في ذلك تقديم الشيك المرتجع للتنفيذ حيثما يسمح القانون بذلك. كما يلتزم المستأجر بتعويض المؤجر عن التكاليف الفعلية للإخطار والتحصيل، بما في ذلك رسوم الكاتب العدل والبريد السريع والبريد المسجل وأتعاب المحاماة، بموجب فواتير المؤجر.<br>(و) بعد ارتجاع أي شيك، يجوز للمؤجر أن يشترط سداد باقي الأجرة بشيكات مصرفية مصدقة أو بتحويل بنكي أو بالخصم المباشر، ويلتزم المستأجر بذلك.<br>(ز) يُعد قبول المؤجر لشيك بديل أو لدفعة جزئية قبولاً على الحساب فقط، ولا يترتب عليه تمديد أي موعد استحقاق أو التنازل عن أي إخطار سبق توجيهه أو عن أي حق من حقوق المؤجر.<br>(ح) يجوز إصدار فواتير بالمبالغ الواردة في الفقرتين (د) و(هـ)، وفي حال عدم سدادها يجوز خصمها من مبلغ التأمين وفقاً للبند {{REF:deposit}}. ولا يجوز للمستأجر حبسها أو خصمها أو إجراء مقاصة عليها مقابل أي نزاع أو مطالبة مقابلة. وتظل هذه الفقرة سارية بعد انتهاء هذا العقد أو إنهائه.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The lease agreement shall not be considered effective nor delivered to the Tenant until the first rent installment cheque is cleared by the bank and the Tenant has submitted all documents required by the Landlord or his authorized representative. Failure to fulfill these conditions entitles the Landlord to withhold delivery of the lease agreement or suspend its effectiveness until full compliance is met. The Landlord shall register the contract with Ejari within {{EJARI_REGISTRATION_DAYS_WORDS}} ({{EJARI_REGISTRATION_DAYS}}) working days after the first instalment has cleared and the Tenant's documents have been received. Nothing in this clause entitles the Landlord to withhold Ejari registration once those conditions are met.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">لا يُعد عقد الإيجار نافذاً ولا يُسلَّم إلى المستأجر إلا بعد صرف شيك القسط الأول من الأجرة من البنك وتقديم المستأجر جميع المستندات التي يطلبها المؤجر أو من ينوب عنه. ويحق للمؤجر، في حال عدم استيفاء هذه الشروط، الامتناع عن تسليم عقد الإيجار أو تعليق نفاذه إلى حين الالتزام الكامل بها. ويلتزم المؤجر بتسجيل العقد في نظام "إيجاري" خلال ({{EJARI_REGISTRATION_DAYS}}) أيام عمل من صرف القسط الأول واستلام مستندات المستأجر. ولا يخوّل هذا البند المؤجر الامتناع عن تسجيل العقد في "إيجاري" متى استُوفيت تلك الشروط.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant shall not have the right to terminate this Lease Agreement prior to the expiry of its fixed term, unless prior written approval is granted by the Landlord. In the event that the Landlord consents to an early termination, the Tenant shall be liable to pay an early termination compensation equivalent to three (3) month’s rent, which shall be payable prior to or upon the actual date of vacating the Leased Premises. This clause shall constitute an integral part of the contractual obligations of both parties.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">لا يحق للمستأجر إنهاء هذا العقد قبل انتهاء مدته المحددة، ما لم تتم الموافقة الخطية المسبقة من قبل المالك على ذلك. وفي حال وافق المالك على إنهاء العقد قبل الأجل، يلتزم المستأجر بدفع مبلغ يعادل قيمة إيجار ثلاثة (3) أشهر كتعويض إنهاء مبكر، على أن يُدفع هذا المبلغ قبل أو عند تاريخ الإخلاء الفعلي. ويُعد هذا البند جزءًا لا يتجزأ من الالتزامات التعاقدية للطرفين.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:renewal}}.</td>
+                        <td class="txt-en"><b>Renewal, notice of change and rent increase.</b><br>(a) If the Landlord wishes to change the rent or any other term at renewal, it shall notify the Tenant in writing at least ninety (90) days before the end of the Term, as required by Article 14 of Law No. 26 of 2007 as amended. Any rent increase shall not exceed the maximum permitted under Decree No. 43 of 2013 and the Smart Rental Index applicable to the Leased Premises at the date of the notice.<br>(b) If no such notice is given at least ninety (90) days before the end of the Term, this Contract renews on the same terms for a further period equal to the Term or one year, whichever is shorter, under Article 6 of Law No. 26 of 2007 as amended. A charge not stated in this Contract may not be introduced at renewal unless the Tenant accepts it in writing or the Rental Disputes Centre determines otherwise.<br>(c) The Landlord may decline to renew only on the grounds and subject to the notice periods and methods prescribed by Article 25(2) of Law No. 26 of 2007 as amended.<br>(d) A Tenant who does not wish to renew shall notify the Landlord in writing at least ninety (90) days before the expiry date to allow re-letting; where notice is given later, the Tenant remains liable for rent until the expiry date or the actual handover date, whichever is later.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>التجديد وإخطار التعديل وزيادة الأجرة.</b><br>(أ) إذا رغب المؤجر في تعديل الأجرة أو أي شرط آخر عند التجديد، يلتزم بإخطار المستأجر كتابياً قبل تسعين (90) يوماً على الأقل من انتهاء مدة العقد، وفقاً للمادة 14 من القانون رقم (26) لسنة 2007 وتعديلاته. ولا يجوز أن تتجاوز أي زيادة في الأجرة الحد الأقصى المسموح به بموجب المرسوم رقم (43) لسنة 2013 ومؤشر الإيجارات الذكي المطبق على العين المؤجرة في تاريخ الإخطار.<br>(ب) إذا لم يوجَّه هذا الإخطار قبل تسعين (90) يوماً على الأقل من انتهاء المدة، يتجدد هذا العقد بالشروط ذاتها لمدة مماثلة للمدة الأصلية أو لمدة سنة واحدة أيهما أقصر، وفقاً للمادة 6 من القانون رقم (26) لسنة 2007 وتعديلاته. ولا يجوز استحداث أي رسم غير وارد في هذا العقد عند التجديد ما لم يقبله المستأجر كتابياً أو يقرر مركز فض المنازعات الإيجارية خلاف ذلك.<br>(ج) لا يجوز للمؤجر رفض التجديد إلا للأسباب ووفقاً لمدد الإخطار وطرقه المنصوص عليها في المادة 25(2) من القانون رقم (26) لسنة 2007 وتعديلاته.<br>(د) يلتزم المستأجر الذي لا يرغب في التجديد بإخطار المؤجر كتابياً قبل تسعين (90) يوماً على الأقل من تاريخ الانتهاء لإتاحة إعادة التأجير، وإذا تأخر الإخطار عن ذلك يظل المستأجر ملزماً بالأجرة حتى تاريخ الانتهاء أو تاريخ التسليم الفعلي، أيهما لاحق.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">In the event that the Tenant intends to vacate the Leased Premises prior to the expiration of the Lease Term, the Tenant shall notify the Landlord or the Landlord’s agent in writing and obtain prior written approval. If the Tenant vacates the Leased Premises without such approval, or it is established that the Premises have been left unoccupied and the Tenant has failed to fulfill contractual obligations, the Landlord or the Landlord’s agent shall have the right to file an official request with the relevant authorities (such as the Dubai Rental Dispute Center) to take the necessary legal action to repossess the Leased Premises in accordance with the applicable laws and regulations. In such case, the Tenant shall have no right to object to the legal procedures undertaken by the Landlord to recover the Premises, without prejudice to the Landlord’s right to claim any damages or outstanding dues under the Lease Agreement.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">إذا رغب المستأجر في إخلاء العين المؤجرة قبل انتهاء مدة الإيجار، يلتزم بإخطار المؤجر أو وكيله كتابياً والحصول على موافقة كتابية مسبقة. وإذا أخلى المستأجر العين المؤجرة دون هذه الموافقة، أو ثبت أن العين قد تُركت شاغرة وأن المستأجر أخلّ بالتزاماته التعاقدية، يحق للمؤجر أو وكيله تقديم طلب رسمي إلى الجهات المختصة (مثل مركز فض المنازعات الإيجارية في دبي) لاتخاذ الإجراءات القانونية اللازمة لاسترداد العين المؤجرة وفقاً للقوانين والأنظمة المعمول بها. وفي هذه الحالة لا يحق للمستأجر الاعتراض على الإجراءات القانونية التي يتخذها المؤجر لاسترداد العين، دون الإخلال بحق المؤجر في المطالبة بأي تعويضات أو مستحقات بموجب عقد الإيجار.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:use}}.</td>
+                        <td class="txt-en"><b>Use, occupancy limit and no subletting.</b><br>(a) The Leased Premises shall be used solely as accommodation for the Tenant's own workforce, limited to {{MAX_PERSONS_TOTAL}} persons across {{ROOM_COUNT}} rooms, and for no commercial, industrial or other purpose. The Tenant shall keep the Leased Premises in compliance with the Dubai Municipality and Civil Defence labour-accommodation standards.<br>(b) The Tenant may not sublet, assign, or transfer occupancy or operational control of the Leased Premises, in whole or in part, to any other person or entity (including an affiliate or a facilities-management successor), whether for payment or not, without the Landlord's prior written consent. Any permitted assignee or successor occupant shall sign an acknowledgment binding it to this Contract in full; the original Tenant remains jointly liable for all obligations under this Contract notwithstanding any such assignment, unless the Landlord expressly releases it in writing. A breach of this paragraph entitles the Landlord to take all legal action, including eviction and a claim for damages.<br>(c) Authority to consent: no consent, approval or no-objection certificate binds the Landlord unless it is issued on the Landlord's letterhead, bears a reference number and is signed by an authorised signatory named in the Landlord's trade licence or a notarised power of attorney. Real-estate brokers, agents and building staff have no authority to issue consents or documents on the Landlord's behalf.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الاستعمال والحد الأقصى للإشغال وحظر التأجير من الباطن.</b><br>(أ) تُستعمل العين المؤجرة حصراً سكناً للقوى العاملة التابعة للمستأجر، بحد أقصى {{MAX_PERSONS_TOTAL}} شخصاً في {{ROOM_COUNT}} غرفة، ولا يجوز استعمالها لأي غرض تجاري أو صناعي أو غيره. ويلتزم المستأجر بالمحافظة على العين المؤجرة وفقاً لمعايير بلدية دبي والدفاع المدني الخاصة بسكن العمال.<br>(ب) لا يجوز للمستأجر تأجير العين المؤجرة من الباطن أو التنازل عنها أو نقل إشغالها أو السيطرة التشغيلية عليها، كلياً أو جزئياً، إلى أي شخص أو جهة أخرى (بما في ذلك أي شركة شقيقة أو خلف في إدارة المرافق)، سواء بمقابل أو بدونه، دون موافقة كتابية مسبقة من المؤجر. ويلتزم أي متنازل له أو شاغل خلف مصرّح به بالتوقيع على إقرار يلزمه بهذا العقد بالكامل، ويظل المستأجر الأصلي مسؤولاً بالتضامن عن جميع الالتزامات الواردة في هذا العقد رغم هذا التنازل، ما لم يبرئه المؤجر صراحة وكتابة. ويخوّل الإخلال بهذه الفقرة المؤجر اتخاذ جميع الإجراءات القانونية، بما في ذلك الإخلاء والمطالبة بالتعويض.<br>(ج) صلاحية الموافقة: لا تُلزم المؤجرَ أي موافقة أو اعتماد أو شهادة عدم ممانعة ما لم تصدر على ورق المؤجر الرسمي وتحمل رقماً مرجعياً وتكون موقّعة من مفوّض بالتوقيع مذكور في الرخصة التجارية للمؤجر أو في وكالة مصدقة لدى الكاتب العدل. ولا يملك الوسطاء العقاريون أو الوكلاء أو موظفو المبنى أي صلاحية لإصدار موافقات أو مستندات نيابة عن المؤجر.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant shall bear full responsibility for the payment of all governmental, municipal, and housing fees, as well as the registration fees of the Lease Agreement with the Real Estate Regulatory Agency (RERA), whether such fees are currently due or may become due in the future, in relation to the Leased Premises throughout the lease term. Electricity and water are provided by the Landlord under Clause {{REF:dewa}}. The Tenant shall be responsible for the timely settlement of all other utility and service charges related to the Leased Premises, including gas, telecommunications and internet. Any delay or failure in payment shall be deemed a breach of the Tenant’s contractual obligations.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">يتحمل المستأجر المسؤولية الكاملة عن سداد جميع الرسوم الحكومية والبلدية ورسوم السكن، وكذلك رسوم تسجيل عقد الإيجار لدى مؤسسة التنظيم العقاري (ريرا)، سواء كانت هذه الرسوم مستحقة حالياً أو قد تستحق مستقبلاً، فيما يتعلق بالعين المؤجرة طوال مدة الإيجار. ويوفر المؤجر الكهرباء والمياه وفقاً للبند {{REF:dewa}}. ويكون المستأجر مسؤولاً عن السداد في المواعيد لجميع رسوم المرافق والخدمات الأخرى المتعلقة بالعين المؤجرة، بما في ذلك الغاز والاتصالات والإنترنت. ويُعد أي تأخير أو تقصير في السداد إخلالاً بالتزامات المستأجر التعاقدية.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <!-- TODO(legal): confirm enforceability of renewal service fee -->
+        {{#if INCLUDE_RENEWAL_FEE}}
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant undertakes to pay a minimum service fee of AED 1,500 or 2% of the annual rent, whichever is higher, for each renewal of the lease contract.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">يلتزم المستأجر بدفع الحد الأدنى من رسوم الخدمة المقررة بمبلغ 1,500 درهم إماراتي أو بنسبة 2% من قيمة الإيجار السنوي، أيهما أعلى، وذلك عن كل عملية تجديد لعقد الإيجار.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+        {{/if}}
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:deposit}}.</td>
+                        <td class="txt-en"><b>Security deposit.</b><br>(a) The Tenant shall pay the security deposit stated on page 1 before occupation. It is held without interest as security for the Tenant's performance of this Contract.<br>(b) The Landlord may deduct from the deposit, before any refund, any amount due and unpaid under this Contract, including arrears of rent; repair costs under Clause {{REF:maint}}; fines and repair costs under Clause {{REF:stain}}; overcrowding fines under Clause {{REF:occupancy}}; misuse charges and pest-control costs under Clause {{REF:cleaning}}; amounts under Clause {{REF:rent}}; excess electricity and water under Clause {{REF:dewa}}; the cost of unreturned keys or access cards; and damage beyond normal wear and tear shown by Annex B and Annex C. Each deduction shall be itemised against the Clause it falls under, with its evidence.<br>(c) If the Landlord deducts from the deposit during the Term, the Tenant shall restore the deposit to its full amount within seven (7) days of written demand.<br>(d) The balance of the deposit, less any deduction and with a written statement of the deductions, shall be refunded within twenty-five (25) working days after vacant handover of the Leased Premises, the return of all keys and access cards, and payment of any excess electricity and water under Clause {{REF:dewa}}.<br>(e) No deduction is made for normal wear and tear. The Tenant may object to a deduction in writing within five (5) working days of receiving the statement; an objection does not suspend the Landlord's repairs, make-ready works or re-letting.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>مبلغ التأمين.</b><br>(أ) يلتزم المستأجر بسداد مبلغ التأمين المبيّن في الصفحة الأولى قبل الإشغال، ويُحتفظ به دون فائدة ضماناً لتنفيذ المستأجر التزاماته بموجب هذا العقد.<br>(ب) يجوز للمؤجر أن يخصم من مبلغ التأمين، قبل أي رد، أي مبلغ مستحق وغير مسدد بموجب هذا العقد، بما في ذلك متأخرات الأجرة؛ وتكاليف الإصلاح بموجب البند {{REF:maint}}؛ والغرامات وتكاليف الإصلاح بموجب البند {{REF:stain}}؛ وغرامات الاكتظاظ بموجب البند {{REF:occupancy}}؛ ورسوم سوء الاستعمال وتكاليف مكافحة الحشرات بموجب البند {{REF:cleaning}}؛ والمبالغ المستحقة بموجب البند {{REF:rent}}؛ وفائض الكهرباء والمياه بموجب البند {{REF:dewa}}؛ وتكلفة المفاتيح أو بطاقات الدخول غير المعادة؛ والأضرار التي تتجاوز الاستهلاك العادي وفقاً للملحقين (ب) و(ج). ويجب بيان كل خصم مقابل البند الذي يندرج تحته مع ما يثبته.<br>(ج) إذا خصم المؤجر من مبلغ التأمين خلال مدة العقد، يلتزم المستأجر بإعادته إلى كامل قيمته خلال سبعة (7) أيام من المطالبة الكتابية.<br>(د) يُرد رصيد مبلغ التأمين، بعد خصم أي مبالغ ومع بيان كتابي بالخصومات، خلال خمسة وعشرين (25) يوم عمل من تسليم العين المؤجرة خالية وإعادة جميع المفاتيح وبطاقات الدخول وسداد أي فائض في الكهرباء والمياه بموجب البند {{REF:dewa}}.<br>(هـ) لا يُخصم أي مبلغ مقابل الاستهلاك العادي. ويجوز للمستأجر الاعتراض كتابياً على أي خصم خلال خمسة (5) أيام عمل من استلام البيان، ولا يوقف الاعتراض أعمال الإصلاح أو التجهيز أو إعادة التأجير التي يقوم بها المؤجر.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:occupancy}}.</td>
+                        <td class="txt-en"><b>Workers, occupant list and overcrowding.</b><br>(a) Each room shall have no more than {{PERSONS_PER_ROOM}} ({{PERSONS_PER_ROOM_WORDS}}) persons, and the Leased Premises no more than {{MAX_PERSONS_TOTAL}} persons in total. Only the Tenant's employees with a valid UAE residence visa may stay.<br>(b) Before occupation, and again within three (3) days of any change, the Tenant shall give the Landlord a full written list of every occupant (full name, nationality, passport or Emirates ID number, employer and room). The Tenant shall not add bunks, partitions or sleeping spaces beyond the bed count fixed for each room, and shall not permit anyone who is not on the list to stay. The Landlord may refuse entry to anyone not on the list.<br>(c) The Landlord, and any government inspector accompanying the Landlord (Dubai Municipality, Civil Defence or Police), may inspect the Leased Premises on one (1) day's written notice, or without notice where a government authority requires immediate access, to verify occupancy.<br>(d) Overcrowding is found where the headcount at any inspection, or shown by the occupant list, exceeds the limits in (a). For each excess occupant found, the Tenant shall pay the overcrowding fine in Annex F: Level 1 for a first finding, Level 2 for a finding after one written warning, and Level 3 for a third or later finding. The fine is payable within seven (7) days of written notice, and the Tenant shall remove the excess occupants within seven (7) days.<br>(e) The Tenant shall reimburse the Landlord in full for any fine, penalty or sanction issued by Ejari, Dubai Municipality, DEWA or any other authority against the Landlord or the Leased Premises because of overcrowding or an unregistered occupant.<br>(f) A second finding of overcrowding after one written warning is a breach entitling the Landlord to pursue eviction and all other remedies under this Contract and Law No. 26 of 2007 as amended.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>العمال وقائمة الشاغلين والاكتظاظ.</b><br>(أ) لا يجوز أن يزيد عدد الأشخاص في أي غرفة على ({{PERSONS_PER_ROOM}}) أشخاص، ولا أن يزيد العدد الإجمالي في العين المؤجرة على {{MAX_PERSONS_TOTAL}} شخصاً. ولا يُسمح بالإقامة إلا لموظفي المستأجر الحاصلين على إقامة سارية في دولة الإمارات العربية المتحدة.<br>(ب) يلتزم المستأجر، قبل الإشغال ثم خلال ثلاثة (3) أيام من أي تغيير، بتزويد المؤجر بقائمة كتابية كاملة بجميع الشاغلين (الاسم الكامل، الجنسية، رقم جواز السفر أو الهوية الإماراتية، جهة العمل، رقم الغرفة). ولا يجوز للمستأجر إضافة أسرّة أو حواجز أو أماكن نوم تتجاوز عدد الأسرّة المحدد لكل غرفة، ولا السماح لأي شخص غير مدرج في القائمة بالإقامة. ويحق للمؤجر رفض دخول أي شخص غير مدرج في القائمة.<br>(ج) يحق للمؤجر، وأي مفتش حكومي يرافقه (بلدية دبي أو الدفاع المدني أو الشرطة)، معاينة العين المؤجرة بإخطار كتابي مدته يوم واحد (1)، أو دون إخطار إذا طلبت جهة حكومية الدخول الفوري، للتحقق من عدد الشاغلين.<br>(د) يتحقق الاكتظاظ إذا تجاوز عدد الأشخاص في أي معاينة، أو وفقاً لقائمة الشاغلين، الحدود الواردة في الفقرة (أ). ويلتزم المستأجر، عن كل شخص زائد، بسداد غرامة الاكتظاظ المبيّنة في الملحق (و): المستوى 1 في المرة الأولى، والمستوى 2 إذا تكرر ذلك بعد إنذار كتابي واحد، والمستوى 3 في المرة الثالثة أو ما بعدها. وتُسدد الغرامة خلال سبعة (7) أيام من الإخطار الكتابي، ويلتزم المستأجر بإخراج الأشخاص الزائدين خلال سبعة (7) أيام.<br>(هـ) يلتزم المستأجر بتعويض المؤجر بالكامل عن أي غرامة أو جزاء يُفرض من "إيجاري" أو بلدية دبي أو هيئة كهرباء ومياه دبي أو أي جهة أخرى على المؤجر أو على العين المؤجرة بسبب الاكتظاظ أو وجود شاغل غير مسجل.<br>(و) يُعد ثبوت الاكتظاظ للمرة الثانية بعد إنذار كتابي واحد إخلالاً يخوّل المؤجر الحق في طلب الإخلاء وسائر الحقوق المقررة بموجب هذا العقد والقانون رقم (26) لسنة 2007 بشأن تنظيم العلاقة بين مؤجري ومستأجري العقارات في إمارة دبي وتعديلاته.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">Tenants shall not engage in any activities that may cause disturbance, nuisance, or inconvenience to neighbors or other occupants of the building. All Tenants must observe proper conduct and adhere to the rules and regulations applicable to the Property. The storage or placement of any personal belongings or materials in hallways, balconies, apartment entrances, or any of the building’s common areas is strictly prohibited. The Landlord or Building Management reserves the right to remove any such items left in violation of this clause without prior notice and shall not be held liable for any loss or damage resulting therefrom. The Landlord further reserves the right to charge the Tenant for any costs incurred in relation to the removal, cleaning, or related damage.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">لا يجوز للمستأجرين ممارسة أي أنشطة من شأنها التسبب في الإزعاج أو الإضرار براحة الجيران أو سكان المبنى، ويجب عليهم الالتزام بالسلوك العام واحترام القواعد المعمول بها في العقار. كما يُمنع منعًا باتًا تخزين أو ترك أية ممتلكات شخصية أو مواد في الممرات، أو الشرفات، أو مداخل الوحدات، أو أي من المناطق المشتركة في المبنى. ويحق للمؤجر أو إدارة المبنى إزالة أي ممتلكات تُترك بالمخالفة لهذا البند دون إشعار مسبق، ولا يتحمل المؤجر أية مسؤولية عن ضياع أو تلف تلك الممتلكات، كما يحتفظ بحقه في تحميل المستأجر أي تكاليف ناتجة عن الإزالة أو التنظيف أو الأضرار ذات الصلة.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Landlord, the property agent, and their respective representatives or affiliates shall not be held liable for any bodily injuries or material damages sustained by the Tenant or their guests while using the swimming pool or any other shared or communal facilities within the building. The Tenant acknowledges that use of such facilities is at their own risk and agrees to comply with all rules and safety instructions issued by the building management or facility operator.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">لا يتحمل المالك أو الوكيل العقاري أو أي من ممثليهما القانونيين أو التابعين لهما، أي مسؤولية عن أية إصابات جسدية أو أضرار مادية قد يتعرض لها المستأجر أو زواره نتيجة استخدام حمام السباحة أو أي من المرافق المشتركة أو العامة داخل المبنى. ويقر المستأجر بأنه يستخدم هذه المرافق على مسؤوليته الخاصة، مع التزامه بالتقيد بكافة التعليمات والإرشادات الصادرة من إدارة المبنى أو الجهة المشغّلة للمرافق.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en"><b>Buses and vehicles.</b> The Tenant's buses and vehicles may park only where the Landlord allows. The Landlord is not liable for any damage, loss or theft of any vehicle.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الحافلات والمركبات.</b> لا يجوز وقوف حافلات المستأجر ومركباته إلا في الأماكن التي يحددها المؤجر. ولا يتحمل المؤجر أي مسؤولية عن أي ضرر أو فقدان أو سرقة لأي مركبة.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en"><b>Camp facilities.</b> The dining hall, kitchen and common areas shall be used only under the camp rules.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>مرافق السكن.</b> لا تُستعمل قاعة الطعام والمطبخ والمرافق المشتركة إلا وفقاً لقواعد السكن.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:default}}.</td>
+                        <td class="txt-en"><b>Default, notice and eviction.</b><br>(a) If the Tenant fails to pay any rent due within thirty (30) days of the Landlord's written demand served through a Notary Public or registered mail (unless otherwise agreed), the Landlord may seek eviction under Article 25(1)(a) of Law No. 26 of 2007 as amended. Every such demand and every later eviction claim shall state, consistently, the same description of the Leased Premises (as in Clause {{REF:ident}}), the same outstanding amount and the same claim period.<br>(b) If the Tenant breaches any other term of this Contract, the Landlord shall notify the Tenant in writing to remedy the breach within not less than thirty (30) days, served in accordance with Article 25(1)(h) of Law No. 26 of 2007 as amended. If the Tenant fails to remedy it within that period, the Landlord may terminate this Contract and seek eviction, and the Tenant is liable for all damages and losses arising from the breach, including compensation and legal costs, in accordance with this Contract and the laws of the Emirate of Dubai.<br>(c) The Tenant acknowledges the contact details in Clause {{REF:notices}} as valid for service of all notices.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الإخلال والإخطار والإخلاء.</b><br>(أ) إذا تخلّف المستأجر عن سداد أي أجرة مستحقة خلال ثلاثين (30) يوماً من تاريخ مطالبة المؤجر الكتابية المبلغة عن طريق الكاتب العدل أو البريد المسجل (ما لم يُتفق على خلاف ذلك)، يجوز للمؤجر طلب الإخلاء وفقاً للمادة 25(1)(أ) من القانون رقم (26) لسنة 2007 وتعديلاته. ويجب أن تتضمن كل مطالبة من هذا القبيل وكل دعوى إخلاء لاحقة، بصورة متطابقة، الوصف ذاته للعين المؤجرة (كما في البند {{REF:ident}})، والمبلغ المستحق ذاته، وفترة المطالبة ذاتها.<br>(ب) إذا أخلّ المستأجر بأي شرط آخر من شروط هذا العقد، يلتزم المؤجر بإخطاره كتابياً لتصحيح الإخلال خلال مدة لا تقل عن ثلاثين (30) يوماً، ويُبلَّغ الإخطار وفقاً للمادة 25(1)(ح) من القانون رقم (26) لسنة 2007 وتعديلاته. وإذا لم يصحح المستأجر الإخلال خلال تلك المدة، يجوز للمؤجر إنهاء هذا العقد وطلب الإخلاء، ويكون المستأجر مسؤولاً عن جميع الأضرار والخسائر الناشئة عن الإخلال، بما في ذلك التعويض والمصاريف القانونية، وفقاً لهذا العقد وقوانين إمارة دبي.<br>(ج) يقر المستأجر بصحة بيانات التواصل الواردة في البند {{REF:notices}} لأغراض تبليغ جميع الإخطارات.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:vacate}}.</td>
+                        <td class="txt-en"><b>Vacating and rent until handover.</b><br>(a) On termination or expiry, the Tenant shall move out all workers and hand over the Leased Premises free of occupants, belongings and dues. Anything left after seven (7) days may be removed by the Landlord at the Tenant's cost.<br>(b) Rent at the contract rate continues to accrue, pro rata on a daily basis, until the Tenant returns all keys and access cards and the Move-Out Inspection Report (Annex C) is signed or issued, including any period of occupation after expiry, termination or a valid eviction date, without prejudice to the Landlord's other remedies.<br>(c) Before any deposit is refunded, the Tenant shall have paid all excess electricity and water under Clause {{REF:dewa}} and any other utility charges due for the Leased Premises.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الإخلاء واستمرار الأجرة حتى التسليم.</b><br>(أ) عند إنهاء العقد أو انتهائه، يلتزم المستأجر بإخراج جميع عماله وتسليم العين المؤجرة خالية من الشاغلين والمتعلقات والمستحقات. ويجوز للمؤجر إزالة أي متعلقات تُترك بعد سبعة (7) أيام على نفقة المستأجر.<br>(ب) تستمر الأجرة بالسعر المتفق عليه في العقد، محتسبة يومياً بالتناسب، إلى أن يعيد المستأجر جميع المفاتيح وبطاقات الدخول ويُوقَّع أو يصدر تقرير معاينة التسليم عند الإخلاء (الملحق ج)، بما في ذلك أي فترة إشغال بعد انتهاء العقد أو إنهائه أو بعد تاريخ إخلاء صحيح، دون الإخلال بسائر حقوق المؤجر.<br>(ج) قبل رد أي مبلغ من التأمين، يجب أن يكون المستأجر قد سدد جميع فوائض الكهرباء والمياه بموجب البند {{REF:dewa}} وأي رسوم مرافق أخرى مستحقة على العين المؤجرة.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <!-- TODO(arabic): Clause 28 needs re-translation after English change (2026-11-09) -->
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:notices}}.</td>
+                        <td class="txt-en"><b>Notices.</b><br>(a) The Tenant's address for notices is the Leased Premises, the email address {{TENANT_EMAIL}} and the mobile number {{TENANT_PHONE}}. The Landlord's address for notices is the email address {{LANDLORD_NOTICE_EMAIL}}, or such other email address as the Landlord notifies the Tenant in writing.<br>(b) Every notice under this Contract shall be in writing and is validly served if delivered by hand with a signed acknowledgment, by registered mail or courier to the Leased Premises, by email to the addresses above, or, where the law requires it (including a demand under Article 25(1)(a)), through a Notary Public. A notice sent by email is deemed delivered on the date it is sent, unless the sender receives a delivery-failure notification.<br>(c) Each Party shall notify the other in writing of any change to its address or email within seven (7) days; a notice sent to the last address or email notified in writing is valid even if not actually received because a Party failed to update it.<br>(d) This Clause governs every notice under this Contract (including termination, demand, renewal and inspection notices), except where a specific Clause or the law requires a stricter method.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الإخطارات.</b><br>(أ) عنوان المستأجر للإخطارات هو العين المؤجرة، والبريد الإلكتروني {{TENANT_EMAIL}}، ورقم الهاتف المتحرك {{TENANT_PHONE}}. وعنوان المؤجر للإخطارات هو البريد الإلكتروني {{LANDLORD_NOTICE_EMAIL}}، أو أي بريد إلكتروني آخر يُخطر به المؤجر المستأجر كتابياً.<br>(ب) يجب أن يكون كل إخطار بموجب هذا العقد كتابياً، ويُعد مبلَّغاً تبليغاً صحيحاً إذا سُلّم باليد مقابل إقرار استلام موقّع، أو أُرسل بالبريد المسجل أو بالبريد السريع إلى العين المؤجرة، أو بالبريد الإلكتروني إلى العناوين المذكورة أعلاه، أو عن طريق الكاتب العدل حيثما يتطلب القانون ذلك (بما في ذلك المطالبة وفقاً للمادة 25(1)(أ)). ويُعد الإخطار المرسل بالبريد الإلكتروني مسلَّماً في تاريخ إرساله، ما لم يتلقَّ المرسل إشعاراً بتعذر التسليم.<br>(ج) يلتزم كل طرف بإخطار الطرف الآخر كتابياً بأي تغيير في عنوانه أو بريده الإلكتروني خلال سبعة (7) أيام، ويظل الإخطار المرسل إلى آخر عنوان أو بريد إلكتروني أُخطر به كتابياً صحيحاً ولو لم يُستلم فعلياً بسبب تقصير أحد الطرفين في تحديثه.<br>(د) يسري هذا البند على جميع الإخطارات بموجب هذا العقد (بما في ذلك إخطارات الإنهاء والمطالبة والتجديد والمعاينة)، إلا إذا اشترط بند معين أو القانون طريقة أكثر تشدداً.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">The Tenant acknowledges receipt of the keys and access cards listed in Annex B and shall return all of them on the handover date. The replacement cost of any unreturned or damaged key or access card, as listed in Annex B, shall be borne by the Tenant.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">يقر المستأجر باستلام المفاتيح وبطاقات الدخول المبيّنة في الملحق (ب)، ويلتزم بإعادتها جميعاً في تاريخ التسليم. ويتحمل المستأجر تكلفة استبدال أي مفتاح أو بطاقة دخول لم تُعد أو تلفت، وفقاً لما هو مبيّن في الملحق (ب).</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en"><b>Camp rules.</b> The Tenant and its workers shall follow the camp rules on entry, ID cards, visitors, quiet hours, smoking areas and waste. No alcohol is allowed. The Landlord may require the Tenant to move out any worker who repeatedly breaks the rules or puts others at risk. Only female workers may stay. No male visitors are allowed in the accommodation areas.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>قواعد السكن.</b> يلتزم المستأجر وعماله بقواعد السكن المتعلقة بالدخول وبطاقات الهوية والزوار وساعات الهدوء وأماكن التدخين والنفايات. ويُمنع إدخال الكحول. ويجوز للمؤجر أن يطلب من المستأجر إخراج أي عامل يخالف القواعد بصورة متكررة أو يعرّض الآخرين للخطر. ولا يُسمح بالإقامة إلا للعاملات من الإناث، ولا يُسمح للزوار من الذكور بدخول مناطق السكن.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en"><b>Labour accommodation rules.</b> The Tenant shall follow all MOHRE and Dubai Municipality rules for worker accommodation. Any fine shall be paid by the Tenant within seven (7) days of demand.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>قواعد سكن العمال.</b> يلتزم المستأجر بجميع قواعد وزارة الموارد البشرية والتوطين وبلدية دبي الخاصة بسكن العمال. ويلتزم المستأجر بسداد أي غرامة خلال سبعة (7) أيام من المطالبة.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en"><b>Tenant responsible for workers.</b> The Tenant is responsible for the conduct of its workers and pays for any damage they cause.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>مسؤولية المستأجر عن عماله.</b> يكون المستأجر مسؤولاً عن سلوك عماله ويتحمل قيمة أي ضرر يتسببون فيه.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:cleaning}}.</td>
+                        <td class="txt-en"><b>Cleaning, tenant supervisor and misuse of common areas.</b><br>(a) The Tenant keeps its rooms clean. The Landlord is responsible for the regular cleaning of the common areas (corridors, stairwells, lifts, shared washrooms and waste collection points) and shall keep a documented cleaning schedule. This obligation is to maintain cleanliness, not to clean up after the Tenant's workers; it does not cover cleaning made necessary by their misuse, including using common washrooms or corridors improperly, spitting or littering in stairwells or corridors, disposing of food scraps or waste outside the designated bins in a way that attracts pests, or damaging or blocking shared washroom fixtures.<br>(b) The Tenant shall at all times appoint and keep at least one (1) supervisor from its own staff to monitor the conduct of its workers in the Leased Premises and common areas and to enforce this Contract and the camp rules, and shall give the Landlord the supervisor's name and contact details in writing, updated within three (3) days of any change.<br>(c) Where the Landlord's staff log an incident of misuse (with a dated photograph and the date, time and location), the Landlord shall notify the Tenant's supervisor in writing, and the Tenant shall have the misuse corrected and any resulting mess cleaned within twenty-four (24) hours. If the Tenant does not do so, the Landlord may carry out the cleaning and charge the Tenant its actual cost plus the misuse charge in Annex F: Level 1 for a single incident; Level 2 for a repeat within thirty (30) days or after a written warning; Level 3 for three (3) or more incidents within thirty (30) days, or an incident that blocks or damages a shared fixture.<br>(d) Where a pest infestation (including cockroaches) results from the disposal of food waste by the Tenant's workers, the Tenant shall bear the full cost of pest control for the affected area, in addition to any charge above.<br>(e) Three (3) or more logged incidents within any thirty (30) day period, or any repeat after one written warning, is a breach entitling the Landlord to pursue eviction and all other remedies under this Contract and Law No. 26 of 2007 as amended.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>النظافة ومشرف المستأجر وسوء استعمال المرافق المشتركة.</b><br>(أ) يلتزم المستأجر بالمحافظة على نظافة غرفه. ويكون المؤجر مسؤولاً عن التنظيف الدوري للمرافق المشتركة (الممرات والسلالم والمصاعد ودورات المياه المشتركة ونقاط تجميع النفايات)، ويلتزم بالاحتفاظ بجدول تنظيف موثق. وهذا الالتزام هو المحافظة على النظافة، وليس إزالة آثار تصرفات عمال المستأجر، ولا يشمل التنظيف الذي تستلزمه إساءة استعمالهم، بما في ذلك إساءة استعمال دورات المياه المشتركة أو الممرات، أو البصق أو رمي النفايات في السلالم أو الممرات، أو التخلص من بقايا الطعام أو النفايات خارج الحاويات المخصصة بطريقة تجذب الحشرات، أو إتلاف تجهيزات دورات المياه المشتركة أو سدها.<br>(ب) يلتزم المستأجر في جميع الأوقات بتعيين مشرف واحد (1) على الأقل من موظفيه والإبقاء عليه، لمراقبة سلوك عماله في العين المؤجرة والمرافق المشتركة وتطبيق هذا العقد وقواعد السكن، وبتزويد المؤجر كتابياً باسم المشرف وبيانات التواصل معه، مع تحديثها خلال ثلاثة (3) أيام من أي تغيير.<br>(ج) عند تسجيل موظفي المؤجر لواقعة سوء استعمال (مع صورة مؤرخة وبيان التاريخ والوقت والموقع)، يلتزم المؤجر بإخطار مشرف المستأجر كتابياً، ويلتزم المستأجر بتصحيح المخالفة وتنظيف ما نتج عنها خلال أربع وعشرين (24) ساعة. وإذا لم يفعل، يجوز للمؤجر القيام بالتنظيف وتحميل المستأجر التكلفة الفعلية مضافاً إليها رسم سوء الاستعمال المبيّن في الملحق (و): المستوى 1 للواقعة الواحدة؛ والمستوى 2 في حال التكرار خلال ثلاثين (30) يوماً أو بعد إنذار كتابي؛ والمستوى 3 في حال ثلاث (3) وقائع أو أكثر خلال ثلاثين (30) يوماً، أو واقعة تؤدي إلى سد أو إتلاف تجهيزات مشتركة.<br>(د) إذا نتج انتشار للحشرات (بما في ذلك الصراصير) عن تخلص عمال المستأجر من بقايا الطعام، يتحمل المستأجر كامل تكلفة مكافحة الحشرات في المنطقة المتأثرة، بالإضافة إلى أي رسم مذكور أعلاه.<br>(هـ) يُعد تسجيل ثلاث (3) وقائع أو أكثر خلال أي فترة ثلاثين (30) يوماً، أو أي تكرار بعد إنذار كتابي واحد، إخلالاً يخوّل المؤجر الحق في طلب الإخلاء وسائر الحقوق المقررة بموجب هذا العقد والقانون رقم (26) لسنة 2007 بشأن تنظيم العلاقة بين مؤجري ومستأجري العقارات في إمارة دبي وتعديلاته.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:stain}}.</td>
+                        <td class="txt-en"><b>Paan, gutka, chewing tobacco and spitting.</b><br>(a) The Tenant shall not use, chew, store, sell or permit, in the Leased Premises or in any common area (corridors, stairwells, lifts, balconies, parking, shared kitchens or washrooms), any paan, gutka, naswar, betel-nut preparation, chewing tobacco or similar product, and shall ensure its workers do not spit or discharge any such product, or any other substance, onto any floor, wall, parapet, ceiling or fixture.<br>(b) Staining under this Clause is damage caused by the Tenant, not fair wear and tear, and is excluded from the AED {{MINOR_REPAIR_THRESHOLD}} limit in Clause {{REF:maint}}: the Tenant is liable for the full cost of cleaning, repainting or replacing any affected surface, however small, in addition to the fine below.<br>(c) Each stained location attracts the fine in Annex F at the following level:<br>&nbsp;&nbsp;&nbsp;&nbsp;Level 1 (minor): the stain is removed by standard cleaning;<br>&nbsp;&nbsp;&nbsp;&nbsp;Level 2 (moderate): the surface needs a patch repaint or spot replacement; or staining is found in three (3) or more separate locations at one inspection or within ninety (90) days; or it recurs after one written warning;<br>&nbsp;&nbsp;&nbsp;&nbsp;Level 3 (severe): a whole wall, parapet, ceiling, floor or corridor section needs a full repaint or replacement; or the staining recurs after a second written warning.<br>The fine is payable within seven (7) days of written notice.<br>(d) The Landlord shall record each occurrence with dated photographs taken before cleaning or repair, which are conclusive evidence of the condition recorded.<br>(e) Repeated or wilful staining after a second written warning is a breach entitling the Landlord to pursue eviction and all other remedies under this Contract and Law No. 26 of 2007 as amended.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>البان والجوتكا والتبغ الممضوغ والبصق.</b><br>(أ) لا يجوز للمستأجر استعمال أو مضغ أو تخزين أو بيع أو السماح، في العين المؤجرة أو في أي من المرافق المشتركة (الممرات والسلالم والمصاعد والشرفات ومواقف السيارات والمطابخ أو دورات المياه المشتركة)، بأي نوع من "البان" أو "الجوتكا" أو "النشوار" أو مستحضرات جوزة التنبول أو التبغ الممضوغ أو ما يماثلها، ويلتزم بضمان ألا يبصق عماله أو يلقوا أياً من هذه المواد أو أي مادة أخرى على أي أرضية أو جدار أو سور أو سقف أو تجهيزات.<br>(ب) تُعد البقع الناتجة عن ذلك ضرراً بفعل المستأجر وليست استهلاكاً عادياً، ولا يسري عليها حد {{MINOR_REPAIR_THRESHOLD}} درهم الوارد في البند {{REF:maint}}، ويتحمل المستأجر كامل تكلفة تنظيف أو إعادة طلاء أو استبدال أي سطح متأثر مهما كان صغيراً، بالإضافة إلى الغرامة المبيّنة أدناه.<br>(ج) يستحق عن كل موقع متأثر بالبقع الغرامة المبيّنة في الملحق (و) وفقاً للمستوى التالي:<br>&nbsp;&nbsp;&nbsp;&nbsp;المستوى 1 (بسيط): إذا أمكن إزالة البقعة بالتنظيف الاعتيادي؛<br>&nbsp;&nbsp;&nbsp;&nbsp;المستوى 2 (متوسط): إذا تطلب السطح إعادة طلاء جزئية أو استبدالاً موضعياً؛ أو وُجدت البقع في ثلاثة (3) مواقع منفصلة أو أكثر في معاينة واحدة أو خلال تسعين (90) يوماً؛ أو تكررت بعد إنذار كتابي واحد؛<br>&nbsp;&nbsp;&nbsp;&nbsp;المستوى 3 (جسيم): إذا تطلب جدار أو سور أو سقف أو أرضية أو جزء من ممر إعادة طلاء أو استبدالاً كاملاً؛ أو تكررت البقع بعد إنذار كتابي ثانٍ.<br>وتُسدد الغرامة خلال سبعة (7) أيام من الإخطار الكتابي.<br>(د) يلتزم المؤجر بتوثيق كل واقعة بصور مؤرخة تُلتقط قبل التنظيف أو الإصلاح، وتُعد هذه الصور دليلاً قاطعاً على الحالة الموثقة.<br>(هـ) يُعد تكرار إحداث البقع أو تعمّده بعد إنذار كتابي ثانٍ إخلالاً يخوّل المؤجر الحق في طلب الإخلاء وسائر الحقوق المقررة بموجب هذا العقد والقانون رقم (26) لسنة 2007 بشأن تنظيم العلاقة بين مؤجري ومستأجري العقارات في إمارة دبي وتعديلاته.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:dewa}}.</td>
+                        <td class="txt-en"><b>Electricity and water (provided by the Landlord) and excess consumption.</b><br>(a) The Landlord holds the DEWA (electricity and water) account for the Leased Premises and pays the normal consumption charges billed under it; the Tenant is not required to open a DEWA account in its own name. This covers ordinary residential consumption for the registered occupants up to the DEWA allowance per billing period stated in Annex F, for all rooms in Annex E together, as shown on the Landlord's DEWA bills for the Leased Premises.<br>(b) Where the billed consumption for any period exceeds that allowance, the Tenant shall reimburse the Landlord the excess amount shown on the DEWA bill, at DEWA's own tariff, within seven (7) days of the Landlord providing a copy of the bill. This is a reimbursement of the Landlord's actual metered utility cost, agreed from the start of the Term; it is not rent, is not part of the annual rent, and is not tested against, or increased as part of, any rent increase under Decree No. 43 of 2013.<br>(c) The Tenant shall not install, or permit its workers to install, any additional air-conditioning unit, water heater, cooking equipment or other appliance beyond what the Landlord has fitted, without the Landlord's prior written consent, and shall not use the Leased Premises for any activity that materially increases consumption beyond ordinary residential use for the registered headcount.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الكهرباء والمياه (يوفرها المؤجر) والاستهلاك الزائد.</b><br>(أ) يحتفظ المؤجر بحساب هيئة كهرباء ومياه دبي الخاص بالعين المؤجرة ويسدد رسوم الاستهلاك العادي المفوترة بموجبه، ولا يلتزم المستأجر بفتح حساب لدى الهيئة باسمه. ويغطي ذلك الاستهلاك السكني الاعتيادي للشاغلين المسجلين حتى حد الاستهلاك المسموح به عن كل فترة فوترة والمبيّن في الملحق (و)، لجميع الغرف الواردة في الملحق (هـ) مجتمعة، وفقاً لفواتير الهيئة الصادرة باسم المؤجر عن العين المؤجرة.<br>(ب) إذا تجاوز الاستهلاك المفوتر عن أي فترة هذا الحد، يلتزم المستأجر بأن يسدد للمؤجر قيمة الفائض الموضحة في فاتورة الهيئة، وفقاً لتعرفة الهيئة ذاتها، خلال سبعة (7) أيام من تزويده بنسخة من الفاتورة. ويُعد ذلك تعويضاً عن التكلفة الفعلية المقاسة للمرافق التي يتحملها المؤجر، متفقاً عليه منذ بداية المدة، وليس أجرة، ولا يدخل ضمن الأجرة السنوية، ولا يُقاس على أي زيادة في الأجرة بموجب المرسوم رقم (43) لسنة 2013 ولا يُعد جزءاً منها.<br>(ج) لا يجوز للمستأجر أن يركّب، أو يسمح لعماله بتركيب، أي وحدة تكييف أو سخان مياه أو معدات طهي أو أي جهاز آخر إضافي على ما ركّبه المؤجر، دون موافقة كتابية مسبقة من المؤجر، ولا أن يستعمل العين المؤجرة في أي نشاط يزيد الاستهلاك زيادة جوهرية على الاستعمال السكني الاعتيادي للعدد المسجل من الشاغلين.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en"><b>VAT.</b> Rent is not subject to VAT. If VAT becomes due by law, the Tenant shall pay it.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>ضريبة القيمة المضافة.</b> لا تخضع الأجرة لضريبة القيمة المضافة. وإذا أصبحت الضريبة مستحقة بموجب القانون، يلتزم المستأجر بسدادها.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en"><b>Extra rooms.</b> Extra rooms may be added by a signed addendum on the same terms.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الغرف الإضافية.</b> يجوز إضافة غرف إضافية بموجب ملحق موقّع وبالشروط ذاتها.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:successor}}.</td>
+                        <td class="txt-en"><b>Successors and assignment by the Landlord.</b> The Tenant acknowledges that the Landlord may transfer, assign or novate its rights under this Contract, including the right to receive rent and to seek eviction, to a successor landlord (whether an affiliate, a new owner or a new property manager) by simple written notice to the Tenant, without any further deed, consent or counter-signature from the Tenant. From the date of that notice, the Tenant shall treat the successor as the Landlord for all purposes, including payment of rent, service of notices and standing to sue, and may not challenge the successor's standing on the ground that no separate assignment instrument was executed with the Tenant. The notice shall be on company letterhead, signed by an authorised signatory, and give the updated bank and payment details.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>الخلف وحوالة الحقوق من المؤجر.</b> يقر المستأجر بأن للمؤجر أن ينقل أو يحيل أو يستبدل حقوقه بموجب هذا العقد، بما في ذلك الحق في قبض الأجرة وطلب الإخلاء، إلى مؤجر خلف (سواء كان شركة شقيقة أو مالكاً جديداً أو مديراً جديداً للعقار) بموجب إخطار كتابي بسيط إلى المستأجر، دون الحاجة إلى أي سند آخر أو موافقة أو توقيع من المستأجر. واعتباراً من تاريخ ذلك الإخطار، يلتزم المستأجر بالتعامل مع الخلف بوصفه المؤجر لجميع الأغراض، بما في ذلك سداد الأجرة وتبليغ الإخطارات والصفة في التقاضي، ولا يجوز له الطعن في صفة الخلف بحجة عدم توقيع سند حوالة مستقل معه. ويكون الإخطار على الورق الرسمي للشركة، موقّعاً من مفوّض بالتوقيع، ومتضمناً بيانات البنك والسداد المحدّثة.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:waiver}}.</td>
+                        <td class="txt-en"><b>No waiver; correspondence is not agreement.</b> No act, email, letter, message, continued negotiation, or acceptance of a partial payment by the Landlord constitutes a waiver, renewal, extension or amendment of this Contract or of any notice served under it, unless recorded in a written addendum signed by an authorised signatory of both Parties and expressly stated to amend this Contract. Figures exchanged in reconciliation, settlement or negotiation correspondence are provisional and without prejudice, and do not bind either Party as an agreed balance, unless that correspondence is expressly marked "Final and Binding" and signed by an authorised signatory of both Parties. The Landlord's pursuit of a renewal discussion after serving a default or eviction notice does not waive that notice unless the Landlord confirms the waiver in such a signed addendum.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>عدم التنازل؛ المراسلات ليست اتفاقاً.</b> لا يُعد أي تصرف أو بريد إلكتروني أو خطاب أو رسالة أو استمرار في التفاوض أو قبول من المؤجر لدفعة جزئية تنازلاً عن هذا العقد أو عن أي إخطار صادر بموجبه، أو تجديداً أو تمديداً أو تعديلاً له، ما لم يُثبت ذلك في ملحق كتابي موقّع من مفوّض بالتوقيع عن كل من الطرفين وينص صراحة على أنه تعديل لهذا العقد. وتُعد الأرقام المتبادلة في مراسلات المطابقة أو التسوية أو التفاوض مؤقتة ودون إخلال بالحقوق، ولا تُلزم أياً من الطرفين بوصفها رصيداً متفقاً عليه، ما لم تحمل تلك المراسلات صراحة عبارة "نهائي وملزم" وتكن موقّعة من مفوّض بالتوقيع عن كل من الطرفين. ولا يُعد متابعة المؤجر لمناقشات التجديد بعد توجيه إخطار بالإخلال أو الإخلاء تنازلاً عن ذلك الإخطار، ما لم يؤكد المؤجر التنازل في ملحق موقّع على النحو المذكور.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO:severability}}.</td>
+                        <td class="txt-en"><b>Severability and entire agreement.</b> If any provision of this Contract, or any amount stated in it (including any fine, charge or cost in Annex F), is held void, unenforceable or reduced by the Rental Disputes Centre or any competent court, including under Article 340 of Federal Decree-Law No. 25 of 2025 (the Civil Transactions Law), the remaining provisions remain in full force and are not affected. This Contract, with its annexes, is the entire agreement between the Landlord and the Tenant on the Leased Premises and supersedes all prior negotiations, representations and agreements on the same subject, subject always to Clause {{REF:waiver}} and Clause {{REF:successor}}.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl"><b>استقلالية الشروط وكامل الاتفاق.</b> إذا تقرر بطلان أي شرط من شروط هذا العقد أو عدم نفاذه أو تخفيضه، أو أي مبلغ وارد فيه (بما في ذلك أي غرامة أو رسم أو تكلفة في الملحق (و))، من قبل مركز فض المنازعات الإيجارية أو أي محكمة مختصة، بما في ذلك بموجب المادة 340 من المرسوم بقانون اتحادي رقم (25) لسنة 2025 (قانون المعاملات المدنية)، تظل بقية الشروط سارية بالكامل ولا تتأثر بذلك. ويشكل هذا العقد مع ملاحقه كامل الاتفاق بين المؤجر والمستأجر بشأن العين المؤجرة، ويحل محل جميع المفاوضات والإقرارات والاتفاقات السابقة بشأن الموضوع ذاته، مع مراعاة البند {{REF:waiver}} والبند {{REF:successor}} في جميع الأحوال.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        {{#if HAS_GUARANTOR}}
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">{{GUARANTOR_NAME}} (Emirates ID {{GUARANTOR_EID}}) irrevocably and unconditionally guarantees, as principal obligor, the due payment of all rent and other sums payable by the Tenant under this Agreement and the performance of the Tenant's obligations, and signs this Agreement in that capacity.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">يكفل {{GUARANTOR_NAME}} (الهوية الإماراتية رقم {{GUARANTOR_EID}}) كفالة نهائية غير مشروطة وغير قابلة للإلغاء، بصفته مديناً أصلياً، سداد جميع الأجرة والمبالغ الأخرى المستحقة على المستأجر بموجب هذا العقد وتنفيذ التزامات المستأجر، ويوقّع على هذا العقد بهذه الصفة.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+        {{/if}}
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">In the event that there are authorized signatories or company representatives involved, legally certified powers of attorney must be provided evidencing their authority to sign or represent in this matter, and such documents shall be attached to the contract.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">في حال وجود مفوضين بالتوقيع أو ممثلين لشركات، يجب تقديم الوكالات القانونية المعتمدة التي تفيد بحقهم في التوقيع أو التمثيل في هذا الشأن، ويتم إرفاقها بالعقد.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">In the event of any dispute arising between the Landlord and the Tenant in relation to the interpretation, implementation, or enforcement of the provisions of this Agreement, such dispute shall be referred to the Rental Disputes Centre of the Emirate of Dubai, in accordance with Decree No. 26 of 2013, which shall have exclusive jurisdiction.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">في حال نشوء أي نزاع بين المؤجر والمستأجر يتعلق بتفسير أحكام هذا العقد أو تنفيذها أو إنفاذها، يُحال النزاع إلى مركز فض المنازعات الإيجارية في إمارة دبي، وفقاً للمرسوم رقم (26) لسنة 2013، ويختص المركز دون غيره بالنظر فيه.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">In the event of any discrepancy or conflict in interpretation between the Arabic text and the translated version of this Agreement, the Arabic text shall prevail and shall be deemed the official and legally binding version before all judicial and administrative authorities in the Emirate of Dubai. All parties acknowledge and sign the Arabic version as the primary and authoritative version of the Agreement.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">في حال وجود أي تعارض أو اختلاف في التفسير بين النص العربي والنص المترجم لهذا العقد، يُعتد بالنص العربي ويُعتبر هو المرجع الرسمي والملزم قانونًا، وتسود أحكامه أمام كافة الجهات القضائية والإدارية في إمارة دبي. وتُوقّع جميع الأطراف على النسخة العربية باعتبارها النسخة المعتمدة والأساسية للعقد.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+        <tr class="clause-row">
+            <td class="clause-col-en">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-en">{{CLAUSE_NO}}.</td>
+                        <td class="txt-en">This contract is made in two copies, and both the parties are deemed to have received a copy contract upon signing.</td>
+                    </tr>
+                </table>
+            </td>
+            <td class="clause-col-ar" dir="rtl">
+                <table class="clause-inner" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="num-ar">{{CLAUSE_NO_AR}}-</td>
+                        <td class="txt-ar" dir="rtl">تم إبرام هذا العقد من نسختين ويحصل بموجبه كل طرف على نسخة من العقد بعد التوقيع عليه.</td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+
+    </table>
+</div>
+
+<div class="remarks-section">
+    <div class="remarks-title">Remarks:</div>
+
+    <table width="100%" cellpadding="0" cellspacing="0" border="0">
+        <tr><td class="remarks-line">{{LEASE_NOTES}}</td></tr>
+    </table>
+
+    <table class="remarks-contact" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+            <td>
+                <div class="contact-label">Tenant's Phone:</div>
+                <div class="contact-value">{{TENANT_PHONE}}</div>
+            </td>
+            <td>
+                <div class="contact-label">Tenant's Emirates ID:</div>
+                <div class="contact-value">{{TENANT_EMIRATES_ID}}</div>
+            </td>
+        </tr>
+    </table>
+
+    <table class="remarks-email" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+            <td>
+                <div class="contact-label">Tenant's Email:</div>
+                <div class="contact-value">{{TENANT_EMAIL}}</div>
+            </td>
+        </tr>
+    </table>
+
+    <div class="undertake-en">I undertake to act in accordance with this Contract and its Conditions.</div>
+    <div class="undertake-ar" dir="rtl">أتعهد بالعمل وفق هذه الاتفاقية وشروطها</div>
+</div>
+
+<div class="signature-section">
+    <table class="signature-table" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+            <td class="signature-left">
+                <div class="signature-label">Landlord's Signature:</div>
+                <table class="sig-line-table" cellpadding="0" cellspacing="0" border="0"><tr><td class="sig-line-td">{{LANDLORD_SIGNATURE}}&nbsp;</td></tr></table>
+            </td>
+            <td class="signature-right">
+                <div class="signature-label">Tenant's Signature:</div>
+                <table class="sig-line-table" cellpadding="0" cellspacing="0" border="0"><tr><td class="sig-line-td">{{TENANT_SIGNATURE}}&nbsp;</td></tr></table>
+            </td>
+        </tr>
+    </table>
+    {{#if HAS_GUARANTOR}}
+    <table class="signature-table" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+            <td class="signature-left">
+                <div class="signature-label">Guarantor's Signature:</div>
+                <table class="sig-line-table" cellpadding="0" cellspacing="0" border="0"><tr><td class="sig-line-td">&nbsp;</td></tr></table>
+                <div class="guarantor-name">{{GUARANTOR_NAME}} - Emirates ID {{GUARANTOR_EID}}</div>
+            </td>
+            <td class="signature-right">&nbsp;</td>
+        </tr>
+    </table>
+    {{/if}}
+</div>
+
+
+<div class="annex-page">
+    <div class="annex-title">Annex A - Payment Schedule</div>
+    <div class="annex-ar-pending" dir="rtl">الملحق (أ) - جدول الدفعات</div>
+    <div class="annex-sub">Lease No. {{LEASE_NUMBER}} &middot; {{TENANT_NAME}} &middot; {{ROOM_COUNT}} room(s), {{PROPERTY_NAME}} &middot; {{START_DATE}} - {{END_DATE}}</div>
+    {{PAYMENT_SCHEDULE}}
+    <div class="annex-note">The cheque dates above are the due dates of the respective instalments (Clause {{REF:rent}}).</div>
+</div>
+
+<div class="annex-page">
+    <div class="annex-title">Annex B - Move-In Inspection Report</div>
+    <div class="annex-ar-pending" dir="rtl">الملحق (ب) - تقرير معاينة الاستلام</div>
+    <div class="annex-sub">Lease No. {{LEASE_NUMBER}} &middot; {{TENANT_NAME}} &middot; {{ROOM_COUNT}} room(s), {{PROPERTY_NAME}}</div>
+    {{MOVE_IN_REPORT}}
+</div>
+
+<div class="annex-page">
+    <div class="annex-title">Annex C - Move-Out Inspection Report</div>
+    <div class="annex-ar-pending" dir="rtl">الملحق (ج) - تقرير معاينة التسليم عند الإخلاء</div>
+    <div class="annex-sub">Lease No. {{LEASE_NUMBER}} &middot; {{TENANT_NAME}} &middot; {{ROOM_COUNT}} room(s), {{PROPERTY_NAME}}</div>
+    {{MOVE_OUT_REPORT}}
+</div>
+
+<div class="annex-page">
+    <div class="annex-title">Annex D — Schedule of Rates</div>
+    <div class="annex-ar-pending" dir="rtl">الملحق (د) - جدول الأسعار</div>
+    <div class="annex-sub">Lease No. {{LEASE_NUMBER}} &middot; {{TENANT_NAME}} &middot; {{ROOM_COUNT}} room(s), {{PROPERTY_NAME}}</div>
+    <div class="annex-intro">The Parties agree that the rates below are a fair pre-estimate of the cost of repair, replacement or cleaning of the listed items and shall be applied in the deduction statement under the Security Deposit clause. Items not listed are charged at the actual cost evidenced by a contractor's quotation or invoice. Rates include labour and materials and exclude VAT where applicable.</div>
+    {{SCHEDULE_OF_RATES}}
+</div>
+
+<div class="annex-page">
+    <div class="annex-title">Annex E - List of Rooms</div>
+    <div class="annex-ar-pending" dir="rtl">الملحق (هـ) - قائمة الغرف</div>
+    <div class="annex-sub">Lease No. {{LEASE_NUMBER}} &middot; {{TENANT_NAME}} &middot; {{PROPERTY_NAME}} &middot; {{ROOM_COUNT}} room(s), up to {{PERSONS_PER_ROOM}} persons per room</div>
+    {{ROOM_LIST}}
+</div>
+<div class="annex-page">
+    <div class="annex-title">Annex F - Fines and Charges</div>
+    <div class="annex-ar-pending" dir="rtl">الملحق (و) - الغرامات والرسوم</div>
+    <div class="annex-sub">Lease No. {{LEASE_NUMBER}} &middot; {{TENANT_NAME}} &middot; {{PROPERTY_NAME}}</div>
+    <div class="annex-intro">The amounts below apply to this Contract. Each is charged in addition to the Landlord's actual cost of cleaning, repair, repainting, pest control, bank charges and legal costs, which are recovered separately at cost against evidence.</div>
+    {{CAMP_CHARGES}}
+</div>
+</body>
+</html>
