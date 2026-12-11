@@ -169,9 +169,12 @@ function amp_ensure_schema(PDO $conn): void
             if (!$conn->query("SHOW COLUMNS FROM $t LIKE 'signed_superseded_at'")->fetch()) {
                 $conn->exec("ALTER TABLE $t ADD COLUMN signed_superseded_at DATETIME NULL");
             }
-            // The Inspection Report step skipped (no signature, no email)
+            // The Inspection Report step skipped (no signature, no email), with the reason
             if (!$conn->query("SHOW COLUMNS FROM $t LIKE 'report_skipped_at'")->fetch()) {
                 $conn->exec("ALTER TABLE $t ADD COLUMN report_skipped_at DATETIME NULL, ADD COLUMN report_skipped_by INT NULL");
+            }
+            if (!$conn->query("SHOW COLUMNS FROM $t LIKE 'report_skip_reason'")->fetch()) {
+                $conn->exec("ALTER TABLE $t ADD COLUMN report_skip_reason VARCHAR(255) NULL");
             }
         } catch (Throwable $e) {
             error_log('ARS move signature columns (' . $t . '): ' . $e->getMessage());

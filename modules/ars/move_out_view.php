@@ -194,7 +194,7 @@ echo amp_page_css();
 
     <!-- 4 Inspection report -->
     <?php $ip = $st['inspection'] ? count(ars_move_inspection_photos($conn, (int)$st['inspection']['id'])) : 0; ?>
-    <?= amp_form_card($b, 'out', 4, $inspected, $st['signed'], $mo['report_sent_at'], $mo['report_sent_to'], $ip, amp_superseded_forms($conn, $arsCompanyId, $bookingId, 'out', $mo), $isDone, $mo['report_skipped_at'] ?? null) ?>
+    <?= amp_form_card($b, 'out', 4, $inspected, $st['signed'], $mo['report_sent_at'], $mo['report_sent_to'], $ip, amp_superseded_forms($conn, $arsCompanyId, $bookingId, 'out', $mo), $isDone, $mo['report_skipped_at'] ?? null, $mo['report_skip_reason'] ?? null) ?>
 
     <!-- 5 Damages & charges -->
     <div class="amp-card" data-ms="5"><div class="amp-h"><span><i class="bi bi-exclamation-triangle me-1"></i>Damages</span><span class="fw-bold text-danger"><?= $m2($fig['damage_total']) ?> AED</span></div><div class="amp-b">

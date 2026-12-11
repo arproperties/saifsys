@@ -199,7 +199,7 @@ echo amp_page_css();
 
     <!-- 4 Inspection form -->
     <?php $ip = $st['inspection'] ? count(ars_move_inspection_photos($conn, (int)$st['inspection']['id'])) : 0; ?>
-    <?= amp_form_card($b, 'in', 4, $st['done'][2], $st['signed'], $mi['form_sent_at'], $mi['form_sent_to'], $ip, amp_superseded_forms($conn, $arsCompanyId, $bookingId, 'in', $mi), $isDone, $mi['report_skipped_at'] ?? null) ?>
+    <?= amp_form_card($b, 'in', 4, $st['done'][2], $st['signed'], $mi['form_sent_at'], $mi['form_sent_to'], $ip, amp_superseded_forms($conn, $arsCompanyId, $bookingId, 'in', $mi), $isDone, $mi['report_skipped_at'] ?? null, $mi['report_skip_reason'] ?? null) ?>
 
     <!-- 5 Completed -->
     <div class="amp-card" data-ms="5"><div class="amp-b">

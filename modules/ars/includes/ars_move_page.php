@@ -265,11 +265,11 @@ function amp_inspection_section(PDO $conn, int $companyId, int $bookingId, strin
  *  - not signed: 1 Prepare the form (include chips, Preview, Download), 2 Guest signs
  *    (Digital Sign, or upload the paper scan), or Email it to the guest for signing
  *  - signed: the signed copy, email it, and "Change the form or sign again" folded away
- *  - skipped ($skippedAt): the step counts as done without a signature or an email;
- *    it can be undone, and a signed copy takes over
+ *  - skipped ($skippedAt, with $skipReason): the step counts as done without a signature
+ *    or an email; it can be undone, and a signed copy takes over
  * $kind 'in' (move-in inspection form) or 'out' (move-out inspection report).
  */
-function amp_form_card(array $b, string $kind, int $ms, bool $inspDone, array $signed, ?string $sentAt, ?string $sentTo, int $photoCount, array $old = [], bool $locked = false, ?string $skippedAt = null): string
+function amp_form_card(array $b, string $kind, int $ms, bool $inspDone, array $signed, ?string $sentAt, ?string $sentTo, int $photoCount, array $old = [], bool $locked = false, ?string $skippedAt = null, ?string $skipReason = null): string
 {
     $e = static fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
     $title = $kind === 'out' ? 'Move-Out Inspection Report' : 'Move-In Inspection Report';
@@ -278,6 +278,7 @@ function amp_form_card(array $b, string $kind, int $ms, bool $inspDone, array $s
     $dl = static fn(array $a): string => 'document_download.php?booking_id=' . (int)$b['id'] . '&attachment_id=' . (int)$a['id'];
     $latest = $signed[0] ?? null;
     $skipped = !$latest && $skippedAt;
+    $skipWhy = trim((string)$skipReason) !== '' ? ' Reason: ' . $e(trim((string)$skipReason)) : '';
     $pill = $latest ? re_move_ui_pill('Signed', 'success')
         : ($skipped ? re_move_ui_pill('Skipped', 'secondary') : re_move_ui_pill($sentAt ? 'Awaiting signature' : 'To do', $sentAt ? 'warning' : 'primary'));
     $h = '<div class="amp-card" data-ms="' . $ms . '"><div class="amp-h"><span><i class="bi bi-file-earmark-text me-1"></i>' . $title . '</span>' . $pill . '</div><div class="amp-b">';
@@ -318,7 +319,7 @@ function amp_form_card(array $b, string $kind, int $ms, bool $inspDone, array $s
                 . '<a class="btn btn-sm btn-outline-success" href="' . $e($dl($latest)) . '" title="Download the signed copy" aria-label="Download the signed copy"><i class="bi bi-download"></i></a></div></div>';
         }
         if ($skipped) {
-            return $h . '<p class="small text-muted mb-0"><i class="bi bi-skip-forward"></i> This step was skipped on ' . $e(date('M d, Y H:i', strtotime($skippedAt))) . ': the report was not signed or emailed.</p></div></div>';
+            return $h . '<p class="small text-muted mb-0"><i class="bi bi-skip-forward"></i> This step was skipped on ' . $e(date('M d, Y H:i', strtotime($skippedAt))) . ': the report was not signed or emailed.' . $skipWhy . '</p></div></div>';
         }
         $h .= '<p class="small text-muted mt-3 mb-0"><i class="bi bi-lock"></i> The ' . ($kind === 'out' ? 'move-out' : 'move-in') . ' is completed, so the signed report is final: it can be viewed and downloaded, but no longer sent, signed again or replaced.'
             . ($sentAt ? ' Last sent to ' . $e($sentTo) . ' · ' . $e(date('M d, Y H:i', strtotime($sentAt))) . '.' : '') . '</p>';
@@ -366,7 +367,7 @@ function amp_form_card(array $b, string $kind, int $ms, bool $inspDone, array $s
     }
     if ($skipped) {
         $h .= '<div class="alert alert-secondary small py-2 d-flex flex-wrap justify-content-between align-items-center gap-2" id="ampReportSkipped">'
-            . '<span><i class="bi bi-skip-forward"></i> Skipped on ' . $e(date('M d, Y H:i', strtotime($skippedAt))) . ': no signature and no email. The guest can still sign below.</span>'
+            . '<span><i class="bi bi-skip-forward"></i> Skipped on ' . $e(date('M d, Y H:i', strtotime($skippedAt))) . ': no signature and no email.' . $skipWhy . '<br>The guest can still sign below.</span>'
             . '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="ampPostReload(\'report_skip_undo\', {}, this)"><i class="bi bi-arrow-counterclockwise"></i> Undo skip</button></div>';
     }
     $h .= '<div class="rmf-step"><div class="rmf-step-n">1</div><div class="rmf-step-b"><div class="rmf-step-t">Prepare the ' . $doc . '</div>' . $prepare . '</div></div>';
@@ -378,7 +379,7 @@ function amp_form_card(array $b, string $kind, int $ms, bool $inspDone, array $s
         . $email('btn-outline-primary', 'unsigned') . $sentLine . '</div></div>';
     if (!$skipped) {
         $h .= '<div class="rmf-step"><div class="rmf-step-n is-or">or</div><div class="rmf-step-b"><div class="rmf-step-t">Skip this step</div><div class="rmf-row">'
-            . '<button type="button" class="btn btn-outline-secondary" id="ampReportSkip" onclick="if (confirm(\'Skip the inspection report? It will not be signed or emailed.\')) ampPostReload(\'report_skip\', {}, this)"><i class="bi bi-skip-forward"></i> Skip: no signature or email</button></div></div></div>';
+            . '<button type="button" class="btn btn-outline-secondary" id="ampReportSkip" onclick="const r = prompt(\'Skip the inspection report? It will not be signed or emailed.\n\nReason:\'); if (r !== null) ampPostReload(\'report_skip\', {reason: r}, this)"><i class="bi bi-skip-forward"></i> Skip: no signature or email</button></div></div></div>';
     }
     return $h . '</div></div>';
 }
