@@ -22,6 +22,22 @@ $settleDate = $_POST['settle_date'] ?? date('Y-m-d');
 $notes = trim($_POST['notes'] ?? '');
 $employeeId = (int)($_POST['employee_id'] ?? 0);
 $return = trim($_POST['return'] ?? '');
+// How it was paid: from salary, or directly by cash, bank transfer or cheque.
+// From salary is kept as method 'payroll'; a direct payment as 'cash', its note starting with the form when not cash.
+$modes = ['salary' => 'From salary'] + hr_settle_modes();
+$paidBy = (string)($_POST['paid_by'] ?? 'cash');
+if (!isset($modes[$paidBy])) {
+    $paidBy = 'cash';
+}
+$fromSalary = $paidBy === 'salary';
+$method = $fromSalary ? 'payroll' : 'cash';
+if ($fromSalary) {
+    $note = $notes !== '' ? $notes : 'Taken from salary (recorded by HR)';
+} elseif ($paidBy === 'cash') {
+    $note = $notes !== '' ? $notes : 'Cash settlement';
+} else {
+    $note = mb_substr($modes[$paidBy] . ($notes !== '' ? ' · ' . $notes : ''), 0, 255);
+}
 
 $uid = $_SESSION['user']['id'] ?? null;
 
@@ -30,13 +46,25 @@ $err = '';
 try {
     $conn->beginTransaction();
     if ($type === 'deduction') {
-        hr_deduction_record_settlement($conn, $id, $amount, 'cash', $settleDate, $uid ? (int)$uid : null, null, null, $notes !== '' ? $notes : 'Cash settlement');
-        $msg = 'Fine/deduction cash settlement recorded.';
+        hr_deduction_record_settlement($conn, $id, $amount, $method, $settleDate, $uid ? (int)$uid : null, null, null, $note);
+        $msg = ($fromSalary ? 'Payment from salary' : $modes[$paidBy] . ' payment') . ' recorded for the deduction.';
     } else {
-        $settlementId = hr_loan_record_settlement($conn, $id, $amount, 'cash', $settleDate, $uid ? (int)$uid : null, null, null, $notes !== '' ? $notes : 'Cash settlement');
-        $msg = 'Cash repayment recorded. Outstanding balance reduced.';
-        if ($settlementId > 0) {
+        $settlementId = hr_loan_record_settlement($conn, $id, $amount, $method, $settleDate, $uid ? (int)$uid : null, null, null, $note);
+        $msg = ($fromSalary ? 'Repayment from salary' : $modes[$paidBy] . ' repayment') . ' recorded. Outstanding balance reduced.';
+        // The single-repayment receipt is for money the employee handed over, not for salary.
+        if ($settlementId > 0 && !$fromSalary) {
             $_SESSION['loan_cash_receipt_id'] = $settlementId;
+            // The Loan Tracker reads how a staff loan repayment was paid from here.
+            if ($paidBy !== 'cash') {
+                try {
+                    if ($conn->query("SHOW TABLES LIKE 'lt_repayment_files'")->fetchColumn()) {
+                        $conn->prepare("INSERT INTO lt_repayment_files (settlement_id, paid_by, created_by) VALUES (?,?,?)")
+                            ->execute([$settlementId, $paidBy, $uid ? (int)$uid : null]);
+                    }
+                } catch (Throwable $ignored) {
+                    // The repayment itself stands; the note already says how it was paid.
+                }
+            }
         }
     }
     $conn->commit();
