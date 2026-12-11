@@ -75,7 +75,7 @@ echo amp_page_css();
         ['label' => 'Payment', 'icon' => 'bi-cash-coin', 'state' => $state(1), 'sub' => !empty($mi['payment_override']) && !$pay['auto_done'] ? 'Confirmed manually' : ''],
         ['label' => 'Inspection', 'icon' => 'bi-clipboard-check', 'state' => $state(2), 'sub' => ''],
         ['label' => 'Key Handover', 'icon' => 'bi-key', 'state' => $state(3), 'sub' => $ks['issued'] ? $ks['issued'] . ' key(s) / card(s)' : ''],
-        ['label' => 'Inspection Report', 'icon' => 'bi-pen', 'state' => $state(4), 'sub' => $st['signed'] ? 'Signed copy uploaded' : ''],
+        ['label' => 'Inspection Report', 'icon' => 'bi-pen', 'state' => $state(4), 'sub' => $st['signed'] ? 'Signed copy uploaded' : ($st['report_skipped'] ? 'Skipped' : '')],
         ['label' => 'Completed', 'icon' => 'bi-house-check', 'state' => $state(5), 'sub' => $isDone ? date('M d', strtotime($mi['completed_at'])) : ''],
     ];
     $heads = [
@@ -83,11 +83,11 @@ echo amp_page_css();
         ['bi-cash-coin', 'Payment', 'Security deposit and the first stay payment, read from the booking.'],
         ['bi-clipboard-check', 'Inspection', 'Check the unit with the guest: checklist, remarks and photos.'],
         ['bi-key', 'Key Handover', 'Keys and access cards for the guest. Handing them over checks the guest in.'],
-        ['bi-pen', 'Inspection Report', 'The guest signs the move-in inspection report: on screen (Digital Sign), on paper (upload the scan) or by email.'],
+        ['bi-pen', 'Inspection Report', 'The guest signs the move-in inspection report: on screen (Digital Sign), on paper (upload the scan) or by email. Or skip this step.'],
         ['bi-house-check', 'Completed', 'Close the move-in.'],
     ];
     $hints = [1 => 'Payment must be received (or confirmed manually) to continue', 2 => 'Complete the inspection to continue',
-        3 => 'Hand over the keys to continue', 4 => 'The guest signs the inspection report to continue'];
+        3 => 'Hand over the keys to continue', 4 => 'The guest signs the inspection report, or skip it, to continue'];
     $selected = $current === false ? 5 : (int)$current;
     // ?ms=N opens an earlier step (e.g. Process Initiated right after starting)
     if (isset($_GET['ms']) && ctype_digit((string)$_GET['ms']) && (int)$_GET['ms'] <= $selected) {
@@ -199,12 +199,12 @@ echo amp_page_css();
 
     <!-- 4 Inspection form -->
     <?php $ip = $st['inspection'] ? count(ars_move_inspection_photos($conn, (int)$st['inspection']['id'])) : 0; ?>
-    <?= amp_form_card($b, 'in', 4, $st['done'][2], $st['signed'], $mi['form_sent_at'], $mi['form_sent_to'], $ip, amp_superseded_forms($conn, $arsCompanyId, $bookingId, 'in', $mi), $isDone) ?>
+    <?= amp_form_card($b, 'in', 4, $st['done'][2], $st['signed'], $mi['form_sent_at'], $mi['form_sent_to'], $ip, amp_superseded_forms($conn, $arsCompanyId, $bookingId, 'in', $mi), $isDone, $mi['report_skipped_at'] ?? null) ?>
 
     <!-- 5 Completed -->
     <div class="amp-card" data-ms="5"><div class="amp-b">
         <div class="rmm-finish-list">
-            <?php foreach ([1 => 'Payment', 2 => 'Inspection', 3 => 'Key Handover', 4 => 'Inspection Report (signed)'] as $n => $label): $ok = $st['done'][$n]; ?>
+            <?php foreach ([1 => 'Payment', 2 => 'Inspection', 3 => 'Key Handover', 4 => 'Inspection Report (' . ($st['report_skipped'] ? 'skipped' : 'signed') . ')'] as $n => $label): $ok = $st['done'][$n]; ?>
                 <a href="#step-<?= $n ?>" class="rmm-finish-row <?= $ok ? 'ok' : '' ?>" onclick="event.preventDefault(); rmmSelect(<?= $n ?>); window.scrollTo({top: 0, behavior: 'smooth'});">
                     <i class="bi <?= $ok ? 'bi-check-circle-fill' : 'bi-circle' ?>"></i><span><?= h($label) ?></span><i class="bi bi-chevron-right ms-auto"></i></a>
             <?php endforeach; ?>

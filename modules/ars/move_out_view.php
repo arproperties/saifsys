@@ -86,7 +86,7 @@ echo amp_page_css();
         ['label' => 'Inspection Schedule', 'icon' => 'bi-calendar-event', 'state' => $state(1), 'sub' => $mo['inspection_date'] ? date('M d', strtotime($mo['inspection_date'])) . ($mo['inspection_time'] ? ' · ' . substr($mo['inspection_time'], 0, 5) : '') : 'Not scheduled'],
         ['label' => 'Final Inspection', 'icon' => 'bi-clipboard-check', 'state' => $state(2), 'sub' => ''],
         ['label' => 'Key Return', 'icon' => 'bi-key', 'state' => $state(3), 'optional' => true, 'sub' => $ks['missing'] ? implode(', ', $ks['missing']) . ' missing' : ''],
-        ['label' => 'Inspection Report', 'icon' => 'bi-file-earmark-text', 'state' => $state(4), 'optional' => true, 'sub' => $st['signed'] ? 'Signed copy uploaded' : ''],
+        ['label' => 'Inspection Report', 'icon' => 'bi-file-earmark-text', 'state' => $state(4), 'optional' => true, 'sub' => $st['signed'] ? 'Signed copy uploaded' : ($st['report_skipped'] ? 'Skipped' : '')],
         ['label' => 'Damages & Charges', 'icon' => 'bi-exclamation-triangle', 'state' => $state(5), 'optional' => $st['done'][5] || $isDone, 'sub' => $dmg ? count($dmg) . ' damage(s)' : ''],
         ['label' => 'Completed', 'icon' => 'bi-house-door', 'state' => $state(6), 'sub' => $isDone && !empty($mo['completed_at']) ? date('M d', strtotime($mo['completed_at'])) : ''],
         ['label' => 'Deposit Settlement', 'icon' => 'bi-shield-check', 'state' => $state(7), 'sub' => $isDone && !$settled ? 'Pending' : ''],
@@ -96,7 +96,7 @@ echo amp_page_css();
         ['bi-calendar-event', 'Inspection Schedule', 'When the final inspection is done with the guest.'],
         ['bi-clipboard-check', 'Final Inspection', 'Check the unit: checklist, remarks and photos.'],
         ['bi-key', 'Key Return', 'Check back the keys and cards handed over at move-in. Confirming checks the guest out.'],
-        ['bi-file-earmark-text', 'Inspection Report', 'The guest signs the move-out inspection report: on screen (Digital Sign), on paper (upload the scan) or by email.'],
+        ['bi-file-earmark-text', 'Inspection Report', 'The guest signs the move-out inspection report: on screen (Digital Sign), on paper (upload the scan) or by email. Or skip this step.'],
         ['bi-exclamation-triangle', 'Damages & Charges', 'Damages found and the standard move-out charges, with their amounts.'],
         ['bi-house-door', 'Completed', 'Close the move-out and the booking. The deposit settlement follows.'],
         ['bi-shield-check', 'Deposit Settlement', 'After the move-out is completed: the deposit against the damages and charges. Accounts settles it; mark it complete here.'],
@@ -194,7 +194,7 @@ echo amp_page_css();
 
     <!-- 4 Inspection report -->
     <?php $ip = $st['inspection'] ? count(ars_move_inspection_photos($conn, (int)$st['inspection']['id'])) : 0; ?>
-    <?= amp_form_card($b, 'out', 4, $inspected, $st['signed'], $mo['report_sent_at'], $mo['report_sent_to'], $ip, amp_superseded_forms($conn, $arsCompanyId, $bookingId, 'out', $mo), $isDone) ?>
+    <?= amp_form_card($b, 'out', 4, $inspected, $st['signed'], $mo['report_sent_at'], $mo['report_sent_to'], $ip, amp_superseded_forms($conn, $arsCompanyId, $bookingId, 'out', $mo), $isDone, $mo['report_skipped_at'] ?? null) ?>
 
     <!-- 5 Damages & charges -->
     <div class="amp-card" data-ms="5"><div class="amp-h"><span><i class="bi bi-exclamation-triangle me-1"></i>Damages</span><span class="fw-bold text-danger"><?= $m2($fig['damage_total']) ?> AED</span></div><div class="amp-b">
@@ -295,7 +295,7 @@ echo amp_page_css();
     <!-- 6 Completed -->
     <div class="amp-card" data-ms="6"><div class="amp-b">
         <div class="rmm-finish-list">
-            <?php foreach ([1 => 'Inspection Schedule', 2 => 'Final Inspection', 3 => 'Key Return', 4 => 'Inspection Report (signed)', 5 => 'Damages & Charges'] as $n => $label): $ok = $st['done'][$n]; ?>
+            <?php foreach ([1 => 'Inspection Schedule', 2 => 'Final Inspection', 3 => 'Key Return', 4 => 'Inspection Report (' . ($st['report_skipped'] ? 'skipped' : 'signed') . ')', 5 => 'Damages & Charges'] as $n => $label): $ok = $st['done'][$n]; ?>
                 <a href="#step-<?= $n ?>" class="rmm-finish-row <?= $ok ? 'ok' : '' ?>" onclick="event.preventDefault(); rmmSelect(<?= $n ?>); window.scrollTo({top: 0, behavior: 'smooth'});">
                     <i class="bi <?= $ok ? 'bi-check-circle-fill' : 'bi-circle' ?>"></i><span><?= h($label) ?></span><i class="bi bi-chevron-right ms-auto"></i></a>
             <?php endforeach; ?>
