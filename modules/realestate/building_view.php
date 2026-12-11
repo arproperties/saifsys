@@ -324,6 +324,16 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                                 <td><?= h($building['plot_number']) ?></td>
                             </tr>
                             <?php endif; ?>
+                            <tr>
+                                <th>Makani Number:</th>
+                                <td><?= !empty($building['makani_number']) ? h($building['makani_number']) : '<span class="text-danger">Not entered</span>' ?></td>
+                            </tr>
+                            <?php if (!empty($building['subland_number'])): ?>
+                            <tr>
+                                <th>Sub-Land Number:</th>
+                                <td><?= h($building['subland_number']) ?></td>
+                            </tr>
+                            <?php endif; ?>
                             <?php if ($building['landlord_name']): ?>
                             <tr>
                                 <th>Landlord Name:</th>
