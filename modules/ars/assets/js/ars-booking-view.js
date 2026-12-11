@@ -1228,6 +1228,17 @@
     var sync = function () { box.classList.toggle('d-none', m.value !== 'cheque'); };
     m.addEventListener('change', sync);
     sync();
+    // Deposit taken in USD / EUR: the AED amount typed, shown in that currency
+    var amt = document.getElementById('depRecAmount');
+    var fxHint = document.getElementById('depRecFxHint');
+    if (amt && fxHint) {
+      var fx = function () {
+        var a = parseFloat(amt.value), r = parseFloat(amt.getAttribute('data-fx-rate') || '0');
+        fxHint.textContent = a > 0 && r > 0 ? '= ' + amt.getAttribute('data-fx-currency') + ' ' + (a / r).toFixed(2) : '';
+      };
+      amt.addEventListener('input', fx);
+      fx();
+    }
   }
 
   function receiveDeposit() {
@@ -1464,9 +1475,55 @@
     settleDeposit();
   }
 
+  // Deposit in USD / EUR: the rate box shows, and the AED value is worked out as it is typed
+  function syncDepositCurrency(fromCurrencyChange) {
+    var cur = document.getElementById('depositCurrencyInput');
+    var amount = document.getElementById('depositAmountInput');
+    var rate = document.getElementById('depositRateInput');
+    var wrap = document.getElementById('depositRateWrap');
+    var hint = document.getElementById('depositAedHint');
+    if (!cur || !amount || !rate || !wrap) return;
+    var foreign = cur.value !== 'AED';
+    if (fromCurrencyChange && foreign) {
+      rate.value = (cur.options[cur.selectedIndex].getAttribute('data-rate') || '');
+    }
+    wrap.classList.toggle('d-none', !foreign);
+    var note = document.getElementById('depositFxNote');
+    if (note) note.classList.toggle('d-none', !foreign);
+    var label = document.getElementById('depositRateLabel');
+    if (label) label.textContent = 'Rate: AED for 1 ' + cur.value;
+    if (!hint) return;
+    var a = parseFloat(amount.value), r = parseFloat(rate.value);
+    hint.textContent = foreign && a > 0 && r > 0
+      ? '= AED ' + (Math.round(a * r * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : '';
+  }
+
+  function initDepositCurrency() {
+    ['depositCurrencyInput', 'depositAmountInput', 'depositRateInput'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener(id === 'depositCurrencyInput' ? 'change' : 'input', function () {
+        syncDepositCurrency(id === 'depositCurrencyInput');
+      });
+    });
+    syncDepositCurrency(false);
+  }
+
   function saveSecurityDeposit() {
     var amountEl = document.getElementById('depositAmountInput');
-    ajaxPost('set_security_deposit', { deposit_amount: amountEl ? amountEl.value : '' })
+    var curEl = document.getElementById('depositCurrencyInput');
+    var rateEl = document.getElementById('depositRateInput');
+    var currency = curEl ? curEl.value : 'AED';
+    if (currency !== 'AED' && parseFloat(amountEl ? amountEl.value : '0') > 0 && !(parseFloat(rateEl ? rateEl.value : '0') > 0)) {
+      showAlert('Enter the exchange rate: how many AED for 1 ' + currency + '.', 'danger');
+      return;
+    }
+    ajaxPost('set_security_deposit', {
+      deposit_amount: amountEl ? amountEl.value : '',
+      deposit_currency: currency,
+      deposit_fx_rate: currency !== 'AED' && rateEl ? rateEl.value : ''
+    })
       .then(function (d) {
         if (d.success) location.reload();
         else showAlert(d.error || 'Failed', 'danger');
@@ -2900,6 +2957,7 @@
     initActivityFilters();
     initDepositSettleModal();
     initDepositReceiveModal();
+    initDepositCurrency();
     initEditStayDatesModal();
     initCheckoutModal();
     initPaymentModalGuards();
