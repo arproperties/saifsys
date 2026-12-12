@@ -169,6 +169,13 @@ function amp_ensure_schema(PDO $conn): void
             if (!$conn->query("SHOW COLUMNS FROM $t LIKE 'signed_superseded_at'")->fetch()) {
                 $conn->exec("ALTER TABLE $t ADD COLUMN signed_superseded_at DATETIME NULL");
             }
+            // The Inspection Report step skipped (no signature, no email), with the reason
+            if (!$conn->query("SHOW COLUMNS FROM $t LIKE 'report_skipped_at'")->fetch()) {
+                $conn->exec("ALTER TABLE $t ADD COLUMN report_skipped_at DATETIME NULL, ADD COLUMN report_skipped_by INT NULL");
+            }
+            if (!$conn->query("SHOW COLUMNS FROM $t LIKE 'report_skip_reason'")->fetch()) {
+                $conn->exec("ALTER TABLE $t ADD COLUMN report_skip_reason VARCHAR(255) NULL");
+            }
         } catch (Throwable $e) {
             error_log('ARS move signature columns (' . $t . '): ' . $e->getMessage());
         }
@@ -487,11 +494,13 @@ function amp_in_state(PDO $conn, int $companyId, array $booking, array $mi): arr
     $pay = amp_payment($booking);
     $insp = ars_move_inspection_find($conn, $companyId, $bid, 'in');
     $signed = amp_signed_forms($conn, $companyId, $bid, 'in', $mi);
+    // The Inspection Report step can be skipped (no signature, no email); a signed copy takes over
+    $skipped = !$signed && !empty($mi['report_skipped_at']);
     $done = [
         1 => $pay['auto_done'] || !empty($mi['payment_override']),
         2 => $insp && $insp['status'] === 'completed',
         3 => !empty($mi['keys_handed_over']),
-        4 => (bool)$signed,
+        4 => (bool)$signed || $skipped,
     ];
     $current = 5;
     foreach ($done as $n => $ok) {
@@ -501,7 +510,7 @@ function amp_in_state(PDO $conn, int $companyId, array $booking, array $mi): arr
         }
     }
     return ['done' => $done, 'current' => $current, 'payment' => $pay, 'inspection' => $insp,
-        'signed' => $signed, 'ready_to_complete' => !in_array(false, $done, true)];
+        'signed' => $signed, 'report_skipped' => $skipped, 'ready_to_complete' => !in_array(false, $done, true)];
 }
 
 /* ---------- move-out: damages and charges ---------- */
@@ -601,11 +610,13 @@ function amp_out_state(PDO $conn, int $companyId, array $booking, array $mo): ar
     $signed = amp_signed_forms($conn, $companyId, $bid, 'out', $mo);
     $inspected = $insp && $insp['status'] === 'completed';
     $pending = amp_pending_amounts($conn, (int)$mo['id']);
+    // The Inspection Report step can be skipped (no signature, no email); a signed copy takes over
+    $skipped = !$signed && !empty($mo['report_skipped_at']);
     $done = [
         1 => !empty($mo['inspection_date']) || $inspected,
         2 => $inspected,
         3 => !empty($mo['keys_returned']),
-        4 => (bool)$signed,
+        4 => (bool)$signed || $skipped,
         5 => $inspected && $pending === 0,
     ];
     // Steps 1 to 5 close the move-out; the deposit settlement follows it
@@ -616,7 +627,7 @@ function amp_out_state(PDO $conn, int $companyId, array $booking, array $mo): ar
             break;
         }
     }
-    return ['done' => $done, 'current' => $current, 'inspection' => $insp, 'signed' => $signed, 'pending' => $pending,
+    return ['done' => $done, 'current' => $current, 'inspection' => $insp, 'signed' => $signed, 'report_skipped' => $skipped, 'pending' => $pending,
         'settled' => !empty($mo['settlement_completed_at']), 'ready_to_complete' => !in_array(false, $done, true)];
 }
 
