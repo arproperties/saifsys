@@ -29,7 +29,7 @@ declare(strict_types=1);
 define('JARVIS_API', true);
 
 // The modules that have something to answer. Each is modules/<name>.php.
-const JARVIS_MODULES = ['ars', 'realestate', 'hr', 'operations', 'hr_docs', 'legal', 'fleet', 'company_docs', 'maintenance', 'finance'];
+const JARVIS_MODULES = ['ars', 'realestate', 'hr', 'operations', 'hr_docs', 'legal', 'fleet', 'company_docs', 'maintenance', 'finance', 'audit'];
 
 require_once __DIR__ . '/../../../includes/db_connect.php';
 
