@@ -3,8 +3,8 @@
  * ARS → Gmail API (OAuth2) for ars.holidayhomes@gmail.com: send mail and save drafts, with attachments.
  * Plain curl, no Google library. Two private files live in storage/ (git-ignored, never served):
  *   storage/gmail_client.json   the OAuth client downloaded from Google Cloud (web application)
- *   storage/gmail_token.json    the refresh token, written once when someone clicks Allow
- * Scope: gmail.compose only (drafts and send). Every action is written to ars_renewal_log.
+ *   storage/gmail/gmail_token.json   the refresh token, written once when someone clicks Allow (folder denied by .htaccess)
+ * Scope: gmail.compose (drafts and send) and gmail.readonly (Sync from Gmail, Show thread). Every action is written to ars_renewal_log.
  */
 
 const AGM_SCOPE = 'https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.readonly';
@@ -51,9 +51,30 @@ function agm_redirect_uri(): string
     return ($https ? 'https://' : 'http://') . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $dir . '/gmail_callback.php';
 }
 
+/**
+ * The refresh token lives in storage/gmail/, which gets its own deny-all .htaccess: storage/ sits inside public_html
+ * and has no deny rule, so a token there could be downloaded by URL.
+ */
+function agm_token_file(): string
+{
+    $dir = agm_storage() . '/gmail';
+    if (!is_dir($dir)) {
+        mkdir($dir, 0700, true);
+    }
+    if (!is_file($dir . '/.htaccess')) {
+        file_put_contents($dir . '/.htaccess', "Require all denied\n<IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n</IfModule>\n");
+    }
+    $file = $dir . '/gmail_token.json';
+    $old = agm_storage() . '/gmail_token.json';
+    if (!is_file($file) && is_file($old)) {
+        rename($old, $file);
+    }
+    return $file;
+}
+
 function agm_token(): ?array
 {
-    $file = agm_storage() . '/gmail_token.json';
+    $file = agm_token_file();
     return is_file($file) ? (json_decode((string)file_get_contents($file), true) ?: null) : null;
 }
 
@@ -65,8 +86,9 @@ function agm_connected(): bool
 
 function agm_save_token(array $t): void
 {
-    file_put_contents(agm_storage() . '/gmail_token.json', json_encode($t), LOCK_EX);
-    @chmod(agm_storage() . '/gmail_token.json', 0600);
+    $file = agm_token_file();
+    file_put_contents($file, json_encode($t), LOCK_EX);
+    @chmod($file, 0600);
 }
 
 /** One HTTPS call. $body: array = form-encoded, string = raw JSON. Returns [status, decoded]. */

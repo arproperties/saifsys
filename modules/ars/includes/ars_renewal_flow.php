@@ -275,7 +275,6 @@ function arf_dispatch(PDO $conn, int $cid, array $b, string $kind, bool $send, ?
     }
     [$subject, $html] = arf_email($conn, $cid, $kind, $b, $replyBy);
     $realTo = $to;
-    // Test mode (on by default): nothing goes to the guest, it all lands in the ARS inbox, marked with who it would have gone to.
     $pdf = '';
     $attach = [];
     $name = null;
@@ -339,7 +338,7 @@ function arf_sync_gmail(PDO $conn, int $cid): array
 {
     arf_ensure($conn);
     if (!agm_can_read()) {
-        return ['Gmail read permission is missing: use "Connect again" on the Gmail test page.'];
+        return ['Gmail read permission is missing: click "Allow reading" in the Gmail box.'];
     }
     $out = [];
     $found = 0;
@@ -360,8 +359,9 @@ function arf_sync_gmail(PDO $conn, int $cid): array
         }
         $st = $conn->prepare("SELECT b.id FROM ars_bookings b JOIN ars_guests g ON g.id = b.guest_id JOIN re_units u ON u.id = b.unit_id
             WHERE b.company_id = ? AND LOWER(g.email) = LOWER(?) AND u.unit_number = ? AND b.status IN ('confirmed','checked_in')
-              AND b.check_out >= CURDATE() - INTERVAL 5 DAY ORDER BY b.check_out DESC LIMIT 1");
-        $st->execute([$cid, $em[0], $um[1]]);
+              AND b.check_out >= CURDATE() - INTERVAL 5 DAY AND b.check_in <= ? ORDER BY b.check_out DESC LIMIT 1");
+        // check_in <= sent date: the question belongs to the stay running when it was sent, never to the guest's next booking.
+        $st->execute([$cid, $em[0], $um[1], date('Y-m-d', (int)round(((int)$msg['internalDate']) / 1000))]);
         $bid = (int)$st->fetchColumn();
         if (!$bid) {
             continue;

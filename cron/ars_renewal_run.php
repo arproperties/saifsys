@@ -1,7 +1,7 @@
 <?php
 // cron/ars_renewal_run.php
 // ARS renewal by Gmail: the daily run (1st email 10 days before check-out, one reminder after 5 days).
-// Acts only on the tenants ticked in ARS > Renewals by Gmail. In test mode (default) it mails the ARS inbox only.
+// Acts only on the tenants ticked in ARS > Renewals by Gmail, and only when Automatic is ON (off by default). These are real emails to the tenants.
 // Hostinger cron (daily, 9:00):
 //   0 9 * * * /usr/bin/php /home/<user>/public_html/cron/ars_renewal_run.php >/dev/null 2>&1
 
