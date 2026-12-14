@@ -1,0 +1,459 @@
+<?php
+/**
+ * ARS renewal flow by Gmail (new, separate from Reem's lease renewals).
+ *
+ *   Not started -> 1st email (question, no contract) -> no reply in N days: one reminder
+ *   -> tenant says yes: contract email with the PDF -> signed -> paid        (no: declined)
+ *
+ * Each booking has one row in ars_renewal_case, so the same email is never made twice. Tenants ticked on the screen
+ * (ars_renewal_auto) get their 1st email and reminder sent by the daily run; the contract is always a draft for staff.
+ * "Send test mail" on a tenant sends the same email to the ARS inbox only and changes no case.
+ * Settings are in ars_renewal_setting; every action is written to ars_renewal_log (see ars_gmail.php).
+ */
+require_once __DIR__ . '/ars_gmail.php';
+require_once __DIR__ . '/ars_rental_contract.php';
+
+const ARF_STAGES = [
+    'first_draft' => '1st email drafted', 'first_sent' => '1st email sent', 'reminder_draft' => 'Reminder drafted',
+    'reminded' => 'Reminder sent', 'renew' => 'Will renew', 'contract_draft' => 'Contract drafted',
+    'contract_sent' => 'Contract sent', 'signed' => 'Signed', 'paid' => 'Paid', 'declined' => 'Not renewing',
+];
+
+function arf_ensure(PDO $conn): void
+{
+    agm_ensure_tables($conn);
+    $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_setting (
+        company_id INT NOT NULL, name VARCHAR(40) NOT NULL, value TEXT NOT NULL,
+        PRIMARY KEY (company_id, name)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $col = $conn->query("SHOW COLUMNS FROM ars_renewal_setting LIKE 'value'")->fetch(PDO::FETCH_ASSOC);
+    if ($col && stripos((string)$col['Type'], 'text') === false) {
+        $conn->exec('ALTER TABLE ars_renewal_setting MODIFY value TEXT NOT NULL');
+    }
+    $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_auto (
+        company_id INT NOT NULL, booking_id INT NOT NULL, PRIMARY KEY (company_id, booking_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_unit (
+        company_id INT NOT NULL, unit_id INT NOT NULL, PRIMARY KEY (company_id, unit_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_case (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        company_id INT NOT NULL,
+        booking_id INT NOT NULL,
+        stage VARCHAR(20) NOT NULL,
+        to_email VARCHAR(190) NOT NULL,
+        draft_id VARCHAR(100) NULL,
+        first_at DATETIME NULL, reminder_at DATETIME NULL, renew_at DATETIME NULL, contract_at DATETIME NULL,
+        signed_at DATETIME NULL, paid_at DATETIME NULL, declined_at DATETIME NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        replied_at DATETIME NULL,
+        thread_id VARCHAR(100) NULL,
+        UNIQUE KEY uq_booking (booking_id),
+        KEY idx_company_stage (company_id, stage)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    // Tables made before the Gmail sync existed get the two new columns.
+    if (!$conn->query("SHOW COLUMNS FROM ars_renewal_case LIKE 'replied_at'")->fetch()) {
+        $conn->exec('ALTER TABLE ars_renewal_case ADD COLUMN replied_at DATETIME NULL, ADD COLUMN thread_id VARCHAR(100) NULL');
+    }
+}
+
+const ARF_DEFAULTS = ['auto_on' => '0', 'days_before' => '10', 'reminder_days' => '5', 'last_run_at' => '', 'last_run_note' => ''];
+
+function arf_setting(PDO $conn, int $cid, string $name): string
+{
+    arf_ensure($conn);
+    $st = $conn->prepare('SELECT value FROM ars_renewal_setting WHERE company_id = ? AND name = ?');
+    $st->execute([$cid, $name]);
+    $v = $st->fetchColumn();
+    return $v === false ? (ARF_DEFAULTS[$name] ?? '') : (string)$v;
+}
+
+function arf_set_setting(PDO $conn, int $cid, string $name, string $value): void
+{
+    if (!isset(ARF_DEFAULTS[$name]) && strncmp($name, 'tpl_', 4) !== 0) {
+        return;
+    }
+    $conn->prepare('INSERT INTO ars_renewal_setting (company_id, name, value) VALUES (?,?,?) ON DUPLICATE KEY UPDATE value = VALUES(value)')
+        ->execute([$cid, $name, $value]);
+}
+
+/** SQL for "only the tenants ticked for automatic emails". $b is the alias of ars_bookings. */
+function arf_scope_sql(PDO $conn, int $cid, string $b = 'b'): string
+{
+    return " AND {$b}.id IN (SELECT booking_id FROM ars_renewal_auto WHERE company_id = " . (int)$cid . ')';
+}
+
+function arf_selected(PDO $conn, int $cid): array
+{
+    arf_ensure($conn);
+    $st = $conn->prepare('SELECT booking_id FROM ars_renewal_auto WHERE company_id = ?');
+    $st->execute([$cid]);
+    return array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+}
+
+function arf_save_selected(PDO $conn, int $cid, array $bookingIds): void
+{
+    $conn->prepare('DELETE FROM ars_renewal_auto WHERE company_id = ?')->execute([$cid]);
+    $ins = $conn->prepare('INSERT IGNORE INTO ars_renewal_auto (company_id, booking_id) VALUES (?,?)');
+    foreach (array_unique(array_map('intval', $bookingIds)) as $id) {
+        if ($id > 0) {
+            $ins->execute([$cid, $id]);
+        }
+    }
+}
+
+/**
+ * What the agent will send next to one stay, and when. $case: its ars_renewal_case row or null.
+ * Returns ['kind' => first|reminder|null, 'date' => Y-m-d|null, 'text' => sentence for the screen].
+ */
+function arf_next_email(PDO $conn, int $cid, array $stay, ?array $case, bool $auto): array
+{
+    if (!$auto) {
+        return ['kind' => null, 'date' => null, 'text' => 'Not automatic'];
+    }
+    $today = date('Y-m-d');
+    if (!$case) {
+        $d = date('Y-m-d', strtotime($stay['check_out'] . ' -' . (int)arf_setting($conn, $cid, 'days_before') . ' days'));
+        return ['kind' => 'first', 'date' => max($d, $today), 'text' => '1st email'];
+    }
+    if ($case['stage'] === 'first_sent' && !$case['replied_at']) {
+        $d = date('Y-m-d', strtotime($case['first_at'] . ' +' . (int)arf_setting($conn, $cid, 'reminder_days') . ' days'));
+        return ['kind' => 'reminder', 'date' => max($d, $today), 'text' => 'Reminder'];
+    }
+    if ($case['replied_at'] && in_array($case['stage'], ['first_sent', 'reminded'], true)) {
+        return ['kind' => null, 'date' => null, 'text' => 'Replied: waiting for you'];
+    }
+    return ['kind' => null, 'date' => null, 'text' => 'No more automatic emails'];
+}
+
+function arf_booking(PDO $conn, int $cid, int $bookingId): ?array
+{
+    $st = $conn->prepare("SELECT b.id, b.booking_number, b.check_in, b.check_out, b.status, g.first_name, g.last_name, g.email, u.unit_number
+        FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
+        WHERE b.id = ? AND b.company_id = ?");
+    $st->execute([$bookingId, $cid]);
+    return $st->fetch(PDO::FETCH_ASSOC) ?: null;
+}
+
+/** Active stays ending within $days days that have no case yet and were not already extended. */
+function arf_candidates(PDO $conn, int $cid, int $days): array
+{
+    arf_ensure($conn);
+    $st = $conn->prepare("SELECT b.id, b.booking_number, b.check_in, b.check_out, g.first_name, g.last_name, g.email, u.unit_number
+        FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
+        WHERE b.company_id = ? AND b.status IN ('confirmed','checked_in')
+          AND b.check_out >= CURDATE() AND b.check_out <= CURDATE() + INTERVAL ? DAY
+          AND NOT EXISTS (SELECT 1 FROM ars_renewal_case c WHERE c.booking_id = b.id)
+          AND NOT EXISTS (SELECT 1 FROM ars_bookings n WHERE n.company_id = b.company_id AND n.unit_id = b.unit_id
+              AND n.guest_id = b.guest_id AND n.id <> b.id AND n.status NOT IN ('cancelled','expired') AND n.check_in >= b.check_out)
+        " . arf_scope_sql($conn, $cid) . "
+        ORDER BY b.check_out ASC");
+    $st->execute([$cid, $days]);
+    return $st->fetchAll(PDO::FETCH_ASSOC);
+}
+
+/** Bookings that will start within the next 30 days of the window, for the "coming up" list. */
+function arf_upcoming(PDO $conn, int $cid, int $limit = 5): array
+{
+    $st = $conn->prepare("SELECT b.id, b.check_out, g.first_name, g.last_name, g.email, u.unit_number
+        FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
+        WHERE b.company_id = ? AND b.status IN ('confirmed','checked_in') AND b.check_out >= CURDATE()
+          AND NOT EXISTS (SELECT 1 FROM ars_renewal_case c WHERE c.booking_id = b.id)
+        " . arf_scope_sql($conn, $cid) . "
+        ORDER BY b.check_out ASC LIMIT " . (int)$limit);
+    $st->execute([$cid]);
+    return $st->fetchAll(PDO::FETCH_ASSOC);
+}
+
+function arf_due_reminders(PDO $conn, int $cid, int $days): array
+{
+    $st = $conn->prepare("SELECT c.* FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id
+        WHERE c.company_id = ? AND c.stage = 'first_sent' AND c.first_at <= NOW() - INTERVAL ? DAY" . arf_scope_sql($conn, $cid) . " AND c.replied_at IS NULL");
+    $st->execute([$cid, $days]);
+    return $st->fetchAll(PDO::FETCH_ASSOC);
+}
+
+function arf_d(string $ymd): string
+{
+    return date('j F Y', strtotime($ymd));
+}
+
+const ARF_PLACEHOLDERS = ['{name}' => 'tenant first name', '{unit}' => 'unit number', '{end_date}' => 'current check-out date', '{reply_by}' => 'date to reply by'];
+
+/** The standard wording: kind => [subject, body]. Blank line = new paragraph. */
+function arf_default_templates(): array
+{
+    $sign = "Best regards,\nAdmin Department\nARS Vacation Homes Rental L.L.C";
+    $ask = "We would like to confirm whether you wish to extend your stay in Unit {unit} beyond the current expiry date of {end_date}.\n\n"
+        . "Kindly confirm your preference regarding the upcoming extension, whether you intend to renew or vacate, at your earliest convenience. We kindly request your response by {reply_by}.\n\n"
+        . "Thank you, and we look forward to hearing from you.\n\n" . $sign;
+    return [
+        'first' => ['Your stay in Unit {unit} - extend or vacate?', "Dear {name},\n\nI hope you are doing well.\n\n" . $ask],
+        'reminder' => ['Reminder: Your stay in Unit {unit} - extend or vacate?', "Dear {name},\n\nThis is a gentle reminder of our earlier email. We have not yet received your reply.\n\n" . $ask],
+        'contract' => ['Your renewal contract - Unit {unit}', "Dear {name},\n\nThank you for confirming that you wish to extend your stay in Unit {unit}.\n\n"
+            . "Please find the renewal contract attached. Kindly sign it and send it back to us, and let us know the date on which you will make the payment.\n\n"
+            . "Thank you, and we look forward to hearing from you.\n\n" . $sign],
+    ];
+}
+
+/** The wording in use for a kind: [subject, body] (the edited one, or the standard one). */
+function arf_template(PDO $conn, int $cid, string $kind): array
+{
+    $d = arf_default_templates()[$kind];
+    $subj = arf_setting($conn, $cid, 'tpl_' . $kind . '_subject');
+    $body = arf_setting($conn, $cid, 'tpl_' . $kind . '_body');
+    return [$subj !== '' ? $subj : $d[0], $body !== '' ? $body : $d[1]];
+}
+
+/** [subject, html] for kind first | reminder | contract, from the wording in use. */
+function arf_email(PDO $conn, int $cid, string $kind, array $b, string $replyBy): array
+{
+    [$subject, $body] = arf_template($conn, $cid, $kind);
+    $vals = ['{name}' => trim((string)$b['first_name']) ?: 'Guest', '{unit}' => (string)$b['unit_number'],
+        '{end_date}' => arf_d($b['check_out']), '{reply_by}' => arf_d($replyBy)];
+    $subject = strtr($subject, $vals);
+    $html = '';
+    foreach (preg_split('/\R{2,}/', trim(strtr(str_replace("\r", '', $body), $vals))) as $para) {
+        $html .= '<p>' . nl2br(htmlspecialchars($para, ENT_QUOTES, 'UTF-8')) . '</p>';
+    }
+    return [$subject, $html];
+}
+
+/** The renewal contract as a PDF file: starts at the old check-out, same number of nights. Caller deletes the file. */
+function arf_contract_pdf(PDO $conn, int $cid, array $b): string
+{
+    $data = arc_values_from_booking($conn, $cid, (int)$b['id']);
+    if (!$data) {
+        throw new RuntimeException('Booking not found for the contract.');
+    }
+    $nights = max(1, (int)round((strtotime($b['check_out']) - strtotime($b['check_in'])) / 86400));
+    $data['start_date'] = $b['check_out'];
+    $data['end_date'] = date('Y-m-d', strtotime($b['check_out'] . " +{$nights} days"));
+    $data['contract_date'] = date('Y-m-d');
+    $data['booking_id'] = (int)$b['id'];
+    $data = arc_input($data);
+    $rel = arc_generate_pdf(arc_contract_html($conn, $cid, $data, null, false), arc_letterhead($conn, $cid, null), (int)$b['id']);
+    return bsc_base_path() . '/' . $rel;
+}
+
+/** The same email a tenant would get, sent (or drafted) to the ARS inbox only, marked [TEST]. Changes no case. */
+function arf_test_mail(PDO $conn, int $cid, array $b, string $kind, bool $send, ?int $userId): string
+{
+    $by = min(date('Y-m-d', strtotime('+' . (int)arf_setting($conn, $cid, 'reminder_days') . ' days')), $b['check_out']);
+    [$subject, $html] = arf_email($conn, $cid, $kind, $b, max($by, date('Y-m-d')));
+    $subject = '[TEST for ' . trim((string)$b['email']) . '] ' . $subject;
+    $action = $send ? 'test_send' : 'test_draft';
+    try {
+        $id = $send ? agm_send(AGM_TEST_TO, $subject, $html) : agm_draft(AGM_TEST_TO, $subject, $html);
+        agm_log($conn, $cid, (int)$b['id'], $action, AGM_TEST_TO, $subject, null, $id, null, $userId);
+    } catch (Throwable $e) {
+        agm_log($conn, $cid, (int)$b['id'], $action, AGM_TEST_TO, $subject, null, null, $e->getMessage(), $userId);
+        throw $e;
+    }
+    return 'Test mail ' . ($send ? 'sent' : 'saved as a draft') . ' in ' . AGM_TEST_TO . '.';
+}
+
+/**
+ * One email of the flow: first | reminder | contract. Sends it when $send, otherwise leaves a Gmail draft.
+ * Creates or advances the booking's case. Returns a short sentence for the screen.
+ */
+function arf_dispatch(PDO $conn, int $cid, array $b, string $kind, bool $send, ?int $userId): string
+{
+    arf_ensure($conn);
+    $to = trim((string)$b['email']);
+    if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
+        throw new RuntimeException('No valid email for ' . trim($b['first_name'] . ' ' . $b['last_name']) . ' (Unit ' . $b['unit_number'] . ').');
+    }
+    $case = $conn->prepare('SELECT * FROM ars_renewal_case WHERE booking_id = ?');
+    $case->execute([(int)$b['id']]);
+    $case = $case->fetch(PDO::FETCH_ASSOC) ?: null;
+    // The guard against doubles: each kind is allowed from one stage only.
+    $from = ['first' => [null], 'reminder' => ['first_sent'], 'contract' => ['first_sent', 'reminded', 'renew', 'first_draft', 'reminder_draft']][$kind];
+    if (!in_array($case['stage'] ?? null, $from, true)) {
+        throw new RuntimeException('Not allowed now: this booking is at "' . (ARF_STAGES[$case['stage'] ?? ''] ?? 'not started') . '".');
+    }
+    $replyBy = min(date('Y-m-d', strtotime('+' . (int)arf_setting($conn, $cid, 'reminder_days') . ' days')), $b['check_out']);
+    if ($replyBy < date('Y-m-d')) {
+        $replyBy = date('Y-m-d');
+    }
+    [$subject, $html] = arf_email($conn, $cid, $kind, $b, $replyBy);
+    $realTo = $to;
+    $pdf = '';
+    $attach = [];
+    $name = null;
+    $action = $send ? 'send' : 'draft';
+    try {
+        if ($kind === 'contract') {
+            $pdf = arf_contract_pdf($conn, $cid, $b);
+            $name = 'ARS_renewal_contract_Unit_' . preg_replace('/[^A-Za-z0-9]+/', '_', (string)$b['unit_number']) . '.pdf';
+            $attach = [['path' => $pdf, 'name' => $name]];
+        }
+        $id = $send ? agm_send($to, $subject, $html, $attach) : agm_draft($to, $subject, $html, $attach);
+        $threadId = agm_last_thread();
+        agm_log($conn, $cid, (int)$b['id'], $action, $to, $subject, $name, $id, null, $userId);
+    } catch (Throwable $e) {
+        agm_log($conn, $cid, (int)$b['id'], $action, $to, $subject, $name, null, $e->getMessage(), $userId);
+        throw $e;
+    } finally {
+        if ($pdf && is_file($pdf)) {
+            @unlink($pdf);
+        }
+    }
+    $stage = ['first' => [$send ? 'first_sent' : 'first_draft', 'first_at'],
+        'reminder' => [$send ? 'reminded' : 'reminder_draft', 'reminder_at'],
+        'contract' => [$send ? 'contract_sent' : 'contract_draft', 'contract_at']][$kind];
+    if ($case) {
+        $conn->prepare("UPDATE ars_renewal_case SET stage = ?, {$stage[1]} = NOW(), draft_id = ?, to_email = ?, thread_id = COALESCE(thread_id, NULLIF(?, '')) WHERE id = ?")
+            ->execute([$stage[0], $send ? null : $id, $realTo, $threadId, $case['id']]);
+    } else {
+        $conn->prepare("INSERT INTO ars_renewal_case (company_id, booking_id, stage, to_email, draft_id, thread_id, {$stage[1]}) VALUES (?,?,?,?,?,NULLIF(?, ''),NOW())")
+            ->execute([$cid, (int)$b['id'], $stage[0], $realTo, $send ? null : $id, $threadId]);
+    }
+    return ($send ? 'Sent' : 'Draft saved') . ': ' . $subject . ' → ' . $to;
+}
+
+/** A drafted email went out (staff pressed send in Gmail, or "Send now" here). */
+function arf_mark_sent(PDO $conn, int $caseId, int $cid): void
+{
+    $map = ['first_draft' => ['first_sent', 'first_at'], 'reminder_draft' => ['reminded', 'reminder_at'], 'contract_draft' => ['contract_sent', 'contract_at']];
+    $st = $conn->prepare('SELECT stage FROM ars_renewal_case WHERE id = ? AND company_id = ?');
+    $st->execute([$caseId, $cid]);
+    $m = $map[(string)$st->fetchColumn()] ?? null;
+    if ($m) {
+        $conn->prepare("UPDATE ars_renewal_case SET stage = ?, {$m[1]} = NOW(), draft_id = NULL WHERE id = ?")->execute([$m[0], $caseId]);
+    }
+}
+
+/** Staff or the reply reader set a plain stage: renew | signed | paid | declined. */
+function arf_set_stage(PDO $conn, int $caseId, int $cid, string $stage): void
+{
+    $col = ['renew' => 'renew_at', 'signed' => 'signed_at', 'paid' => 'paid_at', 'declined' => 'declined_at'][$stage] ?? null;
+    if ($col) {
+        $conn->prepare("UPDATE ars_renewal_case SET stage = ?, {$col} = NOW() WHERE id = ? AND company_id = ?")->execute([$stage, $caseId, $cid]);
+    }
+}
+
+/**
+ * Reads the ARS Gmail: 1) finds renewal questions already sent (also by hand, before this tool existed) and records the case
+ * as "1st email sent" with the real date; 2) marks cases where the guest has answered. Read-only on Gmail. Returns lines.
+ */
+function arf_sync_gmail(PDO $conn, int $cid): array
+{
+    arf_ensure($conn);
+    if (!agm_can_read()) {
+        return ['Gmail read permission is missing: click "Allow reading" in the Gmail box.'];
+    }
+    $out = [];
+    $found = 0;
+    $list = agm_get('messages', ['q' => 'in:sent "wish to extend your stay in Unit" newer_than:60d', 'maxResults' => 100]);
+    $msgs = [];
+    foreach ($list['messages'] ?? [] as $m) {
+        $msgs[] = agm_get('messages/' . $m['id'], ['format' => 'full']);
+    }
+    // Oldest first: the 1st email of a booking is the earliest question sent to that guest and unit.
+    usort($msgs, static fn($a, $b) => (int)$a['internalDate'] <=> (int)$b['internalDate']);
+    foreach ($msgs as $msg) {
+        $subject = agm_header($msg, 'Subject');
+        if (stripos($subject, '[TEST') === 0 || !preg_match('/wish to extend your stay in Unit\s+([A-Za-z0-9\-]+)/i', agm_body_text($msg['payload'] ?? []), $um)) {
+            continue;
+        }
+        if (!preg_match('/[\w.+\-]+@[\w.\-]+/', agm_header($msg, 'To'), $em)) {
+            continue;
+        }
+        $st = $conn->prepare("SELECT b.id FROM ars_bookings b JOIN ars_guests g ON g.id = b.guest_id JOIN re_units u ON u.id = b.unit_id
+            WHERE b.company_id = ? AND LOWER(g.email) = LOWER(?) AND u.unit_number = ? AND b.status IN ('confirmed','checked_in')
+              AND b.check_out >= CURDATE() - INTERVAL 5 DAY AND b.check_in <= ? ORDER BY b.check_out DESC LIMIT 1");
+        // check_in <= sent date: the question belongs to the stay running when it was sent, never to the guest's next booking.
+        $st->execute([$cid, $em[0], $um[1], date('Y-m-d', (int)round(((int)$msg['internalDate']) / 1000))]);
+        $bid = (int)$st->fetchColumn();
+        if (!$bid) {
+            continue;
+        }
+        $sentAt = date('Y-m-d H:i:s', (int)round(((int)$msg['internalDate']) / 1000));
+        $ins = $conn->prepare("INSERT INTO ars_renewal_case (company_id, booking_id, stage, to_email, first_at, thread_id) VALUES (?,?,?,?,?,?)
+            ON DUPLICATE KEY UPDATE thread_id = IF(stage = 'first_sent' AND first_at > VALUES(first_at), VALUES(thread_id), thread_id),
+                first_at = IF(stage = 'first_sent' AND first_at > VALUES(first_at), VALUES(first_at), first_at)");
+        $ins->execute([$cid, $bid, 'first_sent', $em[0], $sentAt, $msg['threadId'] ?? null]);
+        if ($ins->rowCount() === 1) {
+            $found++;
+            $out[] = 'Found in Gmail: question already sent to ' . $em[0] . ' (Unit ' . $um[1] . ') on ' . substr($sentAt, 0, 10) . '.';
+        }
+    }
+    // Contracts already sent (by hand or by this tool): a sent email with an attachment that speaks of the new tenancy / renewal contract.
+    $cl = agm_get('messages', ['q' => 'in:sent has:attachment ("new tenancy contract" OR "renewal contract") newer_than:60d', 'maxResults' => 100]);
+    $cmsgs = [];
+    foreach ($cl['messages'] ?? [] as $m) {
+        $cmsgs[] = agm_get('messages/' . $m['id'], ['format' => 'metadata', 'metadataHeaders' => ['To', 'Subject']]);
+    }
+    usort($cmsgs, static fn($a, $b) => (int)$a['internalDate'] <=> (int)$b['internalDate']);
+    foreach ($cmsgs as $msg) {
+        if (stripos(agm_header($msg, 'Subject'), '[TEST') === 0 || !preg_match('/[\w.+\-]+@[\w.\-]+/', agm_header($msg, 'To'), $em)) {
+            continue;
+        }
+        $sentAt = date('Y-m-d H:i:s', (int)round(((int)$msg['internalDate']) / 1000));
+        $st = $conn->prepare("SELECT c.id, c.stage FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id JOIN ars_guests g ON g.id = b.guest_id
+            WHERE c.company_id = ? AND LOWER(g.email) = LOWER(?) AND c.stage IN ('first_sent','reminded','renew','contract_draft','first_draft','reminder_draft')
+              AND c.first_at <= ? ORDER BY b.check_out DESC LIMIT 1");
+        $st->execute([$cid, $em[0], $sentAt]);
+        if ($c = $st->fetch(PDO::FETCH_ASSOC)) {
+            $conn->prepare("UPDATE ars_renewal_case SET stage = 'contract_sent', contract_at = ?, renew_at = COALESCE(renew_at, ?) WHERE id = ?")->execute([$sentAt, $sentAt, $c['id']]);
+            $out[] = 'Found in Gmail: contract already sent to ' . $em[0] . ' on ' . substr($sentAt, 0, 10) . '.';
+        }
+    }
+    // Replies: any message in the thread that is not from ARS itself.
+    $open = $conn->prepare("SELECT id, thread_id, first_at FROM ars_renewal_case WHERE company_id = ? AND thread_id IS NOT NULL AND replied_at IS NULL
+        AND stage IN ('first_sent','reminded','first_draft','reminder_draft')");
+    $open->execute([$cid]);
+    foreach ($open->fetchAll(PDO::FETCH_ASSOC) as $c) {
+        try {
+            $th = agm_get('threads/' . $c['thread_id'], ['format' => 'metadata', 'metadataHeaders' => 'From']);
+        } catch (Throwable $e) {
+            continue;
+        }
+        foreach ($th['messages'] ?? [] as $tm) {
+            if (stripos(agm_header($tm, 'From'), AGM_FROM) === false) {
+                $conn->prepare('UPDATE ars_renewal_case SET replied_at = ? WHERE id = ?')
+                    ->execute([date('Y-m-d H:i:s', (int)round(((int)$tm['internalDate']) / 1000)), $c['id']]);
+                $out[] = 'A guest reply was found for case #' . $c['id'] . '.';
+                break;
+            }
+        }
+    }
+    return $out ?: ['Gmail checked: nothing new.'];
+}
+
+/** The daily run, for the ticked tenants only. Returns lines for the screen or the cron log. */
+function arf_run(PDO $conn, int $cid, bool $force, ?int $userId): array
+{
+    if (!$force && arf_setting($conn, $cid, 'auto_on') !== '1') {
+        return ['Automatic is off.'];
+    }
+    $lines = arf_run_inner($conn, $cid, $force, $userId);
+    arf_set_setting($conn, $cid, 'last_run_at', date('Y-m-d H:i:s'));
+    arf_set_setting($conn, $cid, 'last_run_note', mb_substr(implode(' | ', $lines), 0, 95));
+    return $lines;
+}
+
+function arf_run_inner(PDO $conn, int $cid, bool $force, ?int $userId): array
+{
+    $out = [];
+    // Look at Gmail first, so a question that was already sent is never sent again.
+    try {
+        $out = array_merge($out, arf_sync_gmail($conn, $cid));
+    } catch (Throwable $e) {
+        return ['Stopped: could not read Gmail (' . $e->getMessage() . '). Nothing was sent.'];
+    }
+    foreach (arf_candidates($conn, $cid, (int)arf_setting($conn, $cid, 'days_before')) as $b) {
+        try {
+            $out[] = arf_dispatch($conn, $cid, $b, 'first', true, $userId);
+        } catch (Throwable $e) {
+            $out[] = 'Skipped Unit ' . $b['unit_number'] . ': ' . $e->getMessage();
+        }
+    }
+    foreach (arf_due_reminders($conn, $cid, (int)arf_setting($conn, $cid, 'reminder_days')) as $c) {
+        try {
+            $b = arf_booking($conn, $cid, (int)$c['booking_id']);
+            $out[] = arf_dispatch($conn, $cid, $b, 'reminder', true, $userId);
+        } catch (Throwable $e) {
+            $out[] = 'Reminder skipped: ' . $e->getMessage();
+        }
+    }
+    return $out ?: ['Nothing to do today.'];
+}
