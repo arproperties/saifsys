@@ -229,7 +229,8 @@ ars_shell_begin([
     <label class="small d-flex align-items-center gap-2 mb-0">1st email <input type="number" name="days_before" value="<?= (int)$set['days_before'] ?>" class="form-control form-control-sm" style="width:70px" min="1" max="60"> days before check-out</label>
     <label class="small d-flex align-items-center gap-2 mb-0">Reminder after <input type="number" name="reminder_days" value="<?= (int)$set['reminder_days'] ?>" class="form-control form-control-sm" style="width:70px" min="1" max="30"> days</label>
     <button class="btn btn-sm btn-primary">Save settings</button>
-</form></div></div>
+</form>
+<form method="post" class="ms-auto"><?= csrf_field() ?><input type="hidden" name="do" value="sync"><button class="btn btn-outline-primary fw-semibold px-4">Sync from Gmail</button></form></div></div>
 
 <form method="post" class="card"><?= csrf_field() ?><input type="hidden" name="do" value="auto">
 <div class="card-body p-3">
@@ -351,7 +352,6 @@ document.getElementById('stayFilter').addEventListener('input', function () {
     });
 });</script>
 <div class="d-flex gap-2 mt-3">
-    <form method="post"><?= csrf_field() ?><input type="hidden" name="do" value="sync"><button class="btn btn-outline-secondary btn-sm">Sync from Gmail</button></form>
     <form method="post" onsubmit="return confirm('Run now for the ticked tenants? They will really be emailed.');"><?= csrf_field() ?><input type="hidden" name="do" value="run"><button class="btn btn-outline-primary btn-sm">Run now for the ticked tenants</button></form>
 </div>
 <div class="mt-3"><button type="button" class="btn btn-sm btn-link px-0" data-bs-toggle="collapse" data-bs-target="#wording">Edit the email wording</button>
