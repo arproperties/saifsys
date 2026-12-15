@@ -31,6 +31,9 @@ function arf_ensure(PDO $conn): void
     }
     $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_auto (
         company_id INT NOT NULL, booking_id INT NOT NULL, PRIMARY KEY (company_id, booking_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_pause (
+        company_id INT NOT NULL, booking_id INT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (company_id, booking_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_unit (
         company_id INT NOT NULL, unit_id INT NOT NULL, PRIMARY KEY (company_id, unit_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_case (
@@ -77,7 +80,26 @@ function arf_set_setting(PDO $conn, int $cid, string $name, string $value): void
 /** SQL for "only the tenants ticked for automatic emails". $b is the alias of ars_bookings. */
 function arf_scope_sql(PDO $conn, int $cid, string $b = 'b'): string
 {
-    return " AND {$b}.id IN (SELECT booking_id FROM ars_renewal_auto WHERE company_id = " . (int)$cid . ')';
+    return " AND {$b}.id IN (SELECT booking_id FROM ars_renewal_auto WHERE company_id = " . (int)$cid . ')'
+        . " AND {$b}.id NOT IN (SELECT booking_id FROM ars_renewal_pause WHERE company_id = " . (int)$cid . ')';
+}
+
+/** Bookings being negotiated: no automatic email goes to them until staff resume. */
+function arf_paused_ids(PDO $conn, int $cid): array
+{
+    arf_ensure($conn);
+    $st = $conn->prepare('SELECT booking_id FROM ars_renewal_pause WHERE company_id = ?');
+    $st->execute([$cid]);
+    return array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+}
+
+function arf_set_pause(PDO $conn, int $cid, int $bookingId, bool $pause): void
+{
+    if ($pause) {
+        $conn->prepare('INSERT IGNORE INTO ars_renewal_pause (company_id, booking_id) VALUES (?,?)')->execute([$cid, $bookingId]);
+    } else {
+        $conn->prepare('DELETE FROM ars_renewal_pause WHERE company_id = ? AND booking_id = ?')->execute([$cid, $bookingId]);
+    }
 }
 
 function arf_selected(PDO $conn, int $cid): array
@@ -125,7 +147,7 @@ function arf_next_email(PDO $conn, int $cid, array $stay, ?array $case, bool $au
 
 function arf_booking(PDO $conn, int $cid, int $bookingId): ?array
 {
-    $st = $conn->prepare("SELECT b.id, b.booking_number, b.check_in, b.check_out, b.status, g.first_name, g.last_name, g.email, u.unit_number
+    $st = $conn->prepare("SELECT b.id, b.booking_number, b.check_in, b.check_out, b.status, b.total_amount, b.deposit_amount, g.first_name, g.last_name, g.email, u.unit_number
         FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
         WHERE b.id = ? AND b.company_id = ?");
     $st->execute([$bookingId, $cid]);
@@ -216,16 +238,50 @@ function arf_email(PDO $conn, int $cid, string $kind, array $b, string $replyBy)
     return [$subject, $html];
 }
 
-/** The renewal contract as a PDF file: starts at the old check-out, same number of nights. Caller deletes the file. */
-function arf_contract_pdf(PDO $conn, int $cid, array $b): string
+/** What the renewal contract would say if nothing is changed: the current rent and deposit, from the old check-out for the same nights. */
+function arf_contract_defaults(array $b): array
+{
+    $nights = max(1, (int)round((strtotime($b['check_out']) - strtotime($b['check_in'])) / 86400));
+    return [
+        'rent' => $b['total_amount'] !== null ? number_format((float)$b['total_amount'], 2, '.', '') : '',
+        'deposit' => (float)($b['deposit_amount'] ?? 0) > 0 ? number_format((float)$b['deposit_amount'], 2, '.', '') : '',
+        'start' => $b['check_out'],
+        'end' => date('Y-m-d', strtotime($b['check_out'] . " +{$nights} days")),
+    ];
+}
+
+/** The figures typed on the "Tenant said yes" form, checked. Throws a sentence fit for the screen. */
+function arf_contract_input(array $src): array
+{
+    $num = static function ($v): string {
+        $v = str_replace(',', '', trim((string)$v));
+        return $v === '' ? '' : (is_numeric($v) && (float)$v >= 0 ? number_format((float)$v, 2, '.', '') : 'bad');
+    };
+    $rent = $num($src['rent'] ?? '');
+    $dep = $num($src['deposit'] ?? '');
+    $start = (string)($src['start'] ?? '');
+    $end = (string)($src['end'] ?? '');
+    if ($rent === 'bad' || $dep === 'bad') {
+        throw new RuntimeException('The rent and the deposit must be numbers.');
+    }
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $start) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $end) || $end <= $start) {
+        throw new RuntimeException('Give a start date and an end date after it.');
+    }
+    return ['rent' => $rent, 'deposit' => $dep, 'start' => $start, 'end' => $end];
+}
+
+/** The renewal contract as a PDF file. $over: the agreed figures (see arf_contract_input), else the defaults. Caller deletes the file. */
+function arf_contract_pdf(PDO $conn, int $cid, array $b, array $over = []): string
 {
     $data = arc_values_from_booking($conn, $cid, (int)$b['id']);
     if (!$data) {
         throw new RuntimeException('Booking not found for the contract.');
     }
-    $nights = max(1, (int)round((strtotime($b['check_out']) - strtotime($b['check_in'])) / 86400));
-    $data['start_date'] = $b['check_out'];
-    $data['end_date'] = date('Y-m-d', strtotime($b['check_out'] . " +{$nights} days"));
+    $v = $over ?: arf_contract_defaults($b);
+    $data['rent'] = $v['rent'];
+    $data['security_deposit'] = $v['deposit'];
+    $data['start_date'] = $v['start'];
+    $data['end_date'] = $v['end'];
     $data['contract_date'] = date('Y-m-d');
     $data['booking_id'] = (int)$b['id'];
     $data = arc_input($data);
@@ -254,7 +310,7 @@ function arf_test_mail(PDO $conn, int $cid, array $b, string $kind, bool $send, 
  * One email of the flow: first | reminder | contract. Sends it when $send, otherwise leaves a Gmail draft.
  * Creates or advances the booking's case. Returns a short sentence for the screen.
  */
-function arf_dispatch(PDO $conn, int $cid, array $b, string $kind, bool $send, ?int $userId): string
+function arf_dispatch(PDO $conn, int $cid, array $b, string $kind, bool $send, ?int $userId, array $contractOver = []): string
 {
     arf_ensure($conn);
     $to = trim((string)$b['email']);
@@ -281,7 +337,7 @@ function arf_dispatch(PDO $conn, int $cid, array $b, string $kind, bool $send, ?
     $action = $send ? 'send' : 'draft';
     try {
         if ($kind === 'contract') {
-            $pdf = arf_contract_pdf($conn, $cid, $b);
+            $pdf = arf_contract_pdf($conn, $cid, $b, $contractOver);
             $name = 'ARS_renewal_contract_Unit_' . preg_replace('/[^A-Za-z0-9]+/', '_', (string)$b['unit_number']) . '.pdf';
             $attach = [['path' => $pdf, 'name' => $name]];
         }

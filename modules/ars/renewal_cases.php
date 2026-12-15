@@ -31,6 +31,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_POST['do'] = $do = $ca[0];
             $_POST['case_id'] = $caseId = (int)$ca[1];
         }
+        $pa = explode('|', (string)($_POST['pause_action'] ?? ''));
+        if (count($pa) === 2 && in_array($pa[0], ['pause', 'resume'], true)) {
+            arf_set_pause($conn, $cid, (int)$pa[1], $pa[0] === 'pause');
+            $notes[] = $pa[0] === 'pause' ? 'Paused: no automatic email goes to this tenant until you resume.' : 'Resumed: automatic emails can go to this tenant again.';
+            $do = '';
+            $caseId = 0;
+        }
         $ma = explode('|', (string)($_POST['mail_action'] ?? ''));
         if (count($ma) === 3 && in_array($ma[0], ['test', 'draft'], true) && in_array($ma[2], ['first', 'reminder'], true)) {
             $mb = arf_booking($conn, $cid, (int)$ma[1]);
@@ -119,7 +126,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $notes[] = 'Marked as sent.';
             } elseif ($do === 'renew') {
                 $b = arf_booking($conn, $cid, (int)$c['booking_id']);
-                $notes[] = arf_dispatch($conn, $cid, $b, 'contract', false, $userId);
+                $over = arf_contract_input(['rent' => $_POST['c_rent'][$caseId] ?? '', 'deposit' => $_POST['c_deposit'][$caseId] ?? '',
+                    'start' => $_POST['c_start'][$caseId] ?? '', 'end' => $_POST['c_end'][$caseId] ?? '']);
+                $notes[] = arf_dispatch($conn, $cid, $b, 'contract', false, $userId, $over);
             } elseif (in_array($do, ['signed', 'paid', 'declined'], true)) {
                 arf_set_stage($conn, $caseId, $cid, $do);
                 $notes[] = 'Updated.';
@@ -134,7 +143,7 @@ $set = [];
 foreach (array_keys(ARF_DEFAULTS) as $k) {
     $set[$k] = arf_setting($conn, $cid, $k);
 }
-$cases = $conn->prepare("SELECT c.*, b.check_out, g.first_name, g.last_name, u.unit_number
+$cases = $conn->prepare("SELECT c.*, b.check_in, b.check_out, b.total_amount, b.deposit_amount, g.first_name, g.last_name, u.unit_number
     FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id
     LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
     WHERE c.company_id = ? ORDER BY b.check_out ASC");
@@ -142,7 +151,7 @@ $cases->execute([$cid]);
 $cases = $cases->fetchAll(PDO::FETCH_ASSOC);
 $upcoming = arf_upcoming($conn, $cid, 5);
 $picked = array_flip(arf_selected($conn, $cid));
-$stays = $conn->prepare("SELECT b.id AS booking_id, b.unit_id, u.unit_number, b.check_in, b.check_out, g.first_name, g.last_name, g.email,
+$stays = $conn->prepare("SELECT b.id AS booking_id, b.unit_id, u.unit_number, b.check_in, b.check_out, b.total_amount, b.deposit_amount, g.first_name, g.last_name, g.email,
         c.id AS case_id, c.thread_id, c.stage, c.first_at, c.replied_at, c.contract_at
     FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
     LEFT JOIN ars_renewal_case c ON c.booking_id = b.id
@@ -163,6 +172,16 @@ $logRows = $conn->prepare('SELECT * FROM ars_renewal_log WHERE company_id = ? OR
 $logRows->execute([$cid]);
 $logRows = $logRows->fetchAll(PDO::FETCH_ASSOC);
 
+$pausedSet = array_flip(arf_paused_ids($conn, $cid));
+/** The agreed figures for the contract, prefilled with the current ones. Names are arrays keyed by the case id. */
+$renewFields = function (array $row, int $caseId): string {
+    $d = arf_contract_defaults($row);
+    $f = static fn(string $name, string $label, string $val, string $type = 'text', string $w = '110px') =>
+        '<label class="small d-flex flex-column mb-0">' . $label . '<input type="' . $type . '" name="' . $name . '[' . $caseId . ']" value="' . h($val)
+        . '" class="form-control form-control-sm" style="width:' . $w . '"></label>';
+    return '<div class="d-flex flex-wrap gap-2 align-items-end">' . $f('c_rent', 'Rent (total)', $d['rent']) . $f('c_deposit', 'Deposit', $d['deposit'])
+        . $f('c_start', 'Contract from', $d['start'], 'date', '140px') . $f('c_end', 'Contract to', $d['end'], 'date', '140px') . '</div>';
+};
 $btn = function (string $do, int $id, string $label, string $cls = 'btn-outline-primary') use ($self): string {
     return '<form method="post" class="d-inline">' . csrf_field_html() . '<input type="hidden" name="do" value="' . $do . '"><input type="hidden" name="case_id" value="' . $id
         . '"><button class="btn btn-sm ' . $cls . ' py-0">' . h($label) . '</button></form> ';
@@ -247,7 +266,8 @@ ars_shell_begin([
         <th style="width:44px;text-align:center">Auto</th><th>Unit</th><th>Tenant</th><th>Email address</th><th>Check-out</th><th>Email status</th><th class="text-end">Mail text</th></tr></thead><tbody>
     <?php foreach ($stays as $st):
         $isAuto = isset($picked[(int)$st['booking_id']]);
-        $next = arf_next_email($conn, $cid, $st, $st['stage'] ? $st : null, true); // the date it would go, ticked or not
+        $isPaused = isset($pausedSet[(int)$st['booking_id']]);
+        $next = $isPaused ? ['kind' => null, 'date' => null, 'text' => 'Negotiating: paused'] : arf_next_email($conn, $cid, $st, $st['stage'] ? $st : null, true); // the date it would go, ticked or not
         $rid = 'mail' . (int)$st['booking_id'];
         $preview = null;
         // The mail text is shown for every tenant, ticked or not: what would go next.
@@ -287,6 +307,9 @@ ars_shell_begin([
                 if ($st['replied_at'] && in_array($stg, ['first_sent', 'reminded'], true)) {
                     $lines[] = '<span class="badge bg-info text-dark">Tenant replied ' . $dm($st['replied_at']) . '</span> <span class="small text-muted">waiting for you</span>';
                 }
+                if ($isPaused) {
+                    $lines[] = '<span class="badge bg-warning text-dark">Negotiating: automatic emails paused</span>';
+                }
                 if ($next['kind']) {
                     $sendDay = max($next['date'], $nowH0 < 9 ? date('Y-m-d') : date('Y-m-d', strtotime('+1 day')));
                     $note = !$isAuto ? 'tick Auto to send it' : ($set['auto_on'] === '1' ? 'will send automatically' : 'Automatic is OFF');
@@ -296,13 +319,14 @@ ars_shell_begin([
                 echo '<div class="stat">' . implode('', $lines) . '</div>';
             ?></td>
             <?php $hasThread = $st['replied_at'] && $st['thread_id'] && in_array($st['stage'], ['first_sent', 'reminded'], true); ?>
-            <td class="text-end"><?php if ($hasThread): ?><button type="button" class="btn btn-sm btn-info py-0" data-bs-toggle="collapse" data-bs-target="#thr<?= (int)$st['booking_id'] ?>">Show thread</button>
+            <td class="text-end text-nowrap"><?php if (!in_array($st['stage'], ['contract_sent', 'contract_draft', 'signed', 'paid', 'declined'], true)): ?><button name="pause_action" value="<?= $isPaused ? 'resume' : 'pause' ?>|<?= (int)$st['booking_id'] ?>" class="btn btn-sm <?= $isPaused ? 'btn-warning' : 'btn-outline-warning' ?> py-0" title="<?= $isPaused ? 'Resume the automatic emails' : 'Negotiating: pause the automatic emails for this tenant' ?>"><?= $isPaused ? 'Resume' : 'Negotiating' ?></button> <?php endif; ?><?php if ($hasThread): ?><button type="button" class="btn btn-sm btn-info py-0" data-bs-toggle="collapse" data-bs-target="#thr<?= (int)$st['booking_id'] ?>">Show thread</button>
             <?php elseif ($preview): ?><button type="button" class="btn btn-sm btn-outline-secondary py-0" data-bs-toggle="collapse" data-bs-target="#<?= $rid ?>">Show</button><?php endif; ?></td></tr>
         <?php if ($hasThread): ?>
         <tr class="stay-row-detail"><td colspan="7" class="p-0"><div class="collapse arf-thread" id="thr<?= (int)$st['booking_id'] ?>" data-url="ajax_renewal_thread.php?booking_id=<?= (int)$st['booking_id'] ?>"><div class="mailbox">
             <div class="thread-body small text-muted">Loading the conversation from Gmail...</div>
-            <div class="d-flex gap-2 mt-2 pt-2 border-top">
-                <button name="case_action" value="renew|<?= (int)$st['case_id'] ?>" class="btn btn-sm btn-success" onclick="return confirm('Tenant said yes: make the renewal contract and save it as a Gmail draft?');">Tenant said yes: make contract</button>
+            <div class="mt-2 pt-2 border-top"><div class="small fw-semibold mb-1">If the tenant agreed, check what was agreed:</div><?= $renewFields($st, (int)$st['case_id']) ?></div>
+            <div class="d-flex gap-2 mt-2">
+                <button name="case_action" value="renew|<?= (int)$st['case_id'] ?>" class="btn btn-sm btn-success" onclick="return confirm('Make the renewal contract with these figures and save it as a Gmail draft?');">Tenant said yes: make contract</button>
                 <button name="case_action" value="declined|<?= (int)$st['case_id'] ?>" class="btn btn-sm btn-outline-secondary" onclick="return confirm('Mark as not renewing?');">Not renewing</button>
             </div></div></div></td></tr>
         <?php elseif ($preview): ?>
@@ -399,9 +423,14 @@ document.getElementById('stayFilter').addEventListener('input', function () {
             <?php if (str_ends_with($s, '_draft')): ?>
                 <?= $btn('send_now', (int)$c['id'], 'Send now', 'btn-primary') ?><?= $btn('mark_sent', (int)$c['id'], 'I sent it from Gmail') ?>
             <?php elseif (in_array($s, ['first_sent', 'reminded', 'renew'], true)): ?>
-                <?= $btn('renew', (int)$c['id'], 'Tenant said yes', 'btn-success') ?><?= $btn('declined', (int)$c['id'], 'Not renewing', 'btn-outline-secondary') ?>
+                <button type="button" class="btn btn-sm btn-success py-0" data-bs-toggle="collapse" data-bs-target="#rn<?= (int)$c['id'] ?>">Tenant said yes</button><?= $btn('declined', (int)$c['id'], 'Not renewing', 'btn-outline-secondary') ?>
             <?php elseif ($s === 'contract_sent'): ?><?= $btn('signed', (int)$c['id'], 'Mark signed') ?>
             <?php elseif ($s === 'signed'): ?><?= $btn('paid', (int)$c['id'], 'Mark paid') ?>
+            <?php endif; ?>
+            <?php if (in_array($s, ['first_sent', 'reminded', 'renew'], true)): ?>
+                <div class="collapse text-start mt-2" id="rn<?= (int)$c['id'] ?>"><form method="post" class="border rounded p-2 bg-light"><?= csrf_field() ?><input type="hidden" name="do" value="renew"><input type="hidden" name="case_id" value="<?= (int)$c['id'] ?>">
+                    <div class="small fw-semibold mb-1">Check what was agreed:</div><?= $renewFields($c, (int)$c['id']) ?>
+                    <button class="btn btn-sm btn-success mt-2" onclick="return confirm('Make the renewal contract with these figures and save it as a Gmail draft?');">Make contract</button></form></div>
             <?php endif; ?>
             </td></tr>
     <?php endforeach; ?>
