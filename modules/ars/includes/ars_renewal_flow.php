@@ -717,6 +717,17 @@ function arf_ends_text(?string $checkOut): string
     return 'ends ' . date('D j M Y', strtotime($checkOut)) . ($n > 0 ? ', in ' . $n . ' day' . ($n === 1 ? '' : 's') : ($n === 0 ? ', today' : ', ' . (-$n) . ' day' . ($n === -1 ? '' : 's') . ' ago'));
 }
 
+/** "Mon 14 Dec" (Dubai time) for the moment the guest's reply came in, or ''. */
+function arf_agreed_on($epoch): string
+{
+    if (!$epoch) {
+        return '';
+    }
+    $d = new DateTime('@' . (int)$epoch);
+    $d->setTimezone(new DateTimeZone('Asia/Dubai'));
+    return $d->format('D j M');
+}
+
 const ARF_PAGE_URL = 'https://sys.saifholdinggroup.com/modules/ars/renewal_cases.php';
 
 /** The run report is sent from the live site only: a copy on a PC (REEM_READ_ONLY is on there) never sends it. */
@@ -782,7 +793,7 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
         foreach ($queued as $q) {
             $o = (array)json_decode((string)$q['queued_contract'], true);
             $html .= $row('Renewal contract', 'Unit ' . $h($q['unit_number']) . ', ' . $h(trim($q['first_name'] . ' ' . $q['last_name'])) . ' (' . $h($q['email']) . ')',
-                $h(arf_ends_text($q['check_out'])), 'Rent AED ' . $h($o['rent'] ?? '') . ($o['deposit'] ?? '' ? ', deposit AED ' . $h($o['deposit']) : '') . ', ' . $h($o['start'] ?? '') . ' to ' . $h($o['end'] ?? '') . '. Goes out ' . $h(date('D j M', strtotime((string)$q['queued_for']))) . ' at 09:00.');
+                $h(arf_ends_text($q['check_out'])), ($q['reply_msg_at'] ? 'Agreed by email on ' . $h(arf_agreed_on($q['reply_msg_at'])) . ($q['reply_summary'] ? ' (' . $h($q['reply_summary']) . ')' : '') . '. ' : '') . 'Rent AED ' . $h($o['rent'] ?? '') . ($o['deposit'] ?? '' ? ', deposit AED ' . $h($o['deposit']) : '') . ', ' . $h($o['start'] ?? '') . ' to ' . $h($o['end'] ?? '') . '. Goes out ' . $h(date('D j M', strtotime((string)$q['queued_for']))) . ' at 09:00.');
         }
         $html .= '</table><p style="color:#555;margin:4px 0">To stop one: untick the tenant, press Negotiating, or click Not renewing on the page.</p>';
     } else {
@@ -817,7 +828,7 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
 function arf_send_queued(PDO $conn, int $cid, int $actor, array &$rep): array
 {
     arf_ensure($conn);
-    $st = $conn->prepare("SELECT c.id, c.booking_id, c.queued_contract FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id
+    $st = $conn->prepare("SELECT c.id, c.booking_id, c.queued_contract, c.reply_msg_at, c.reply_summary FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id
         WHERE c.company_id = ? AND c.queued_for IS NOT NULL AND c.queued_for <= CURDATE() AND c.queued_contract IS NOT NULL
           AND c.stage IN ('first_sent','reminded')" . arf_scope_sql($conn, $cid));
     $st->execute([$cid]);
@@ -831,7 +842,7 @@ function arf_send_queued(PDO $conn, int $cid, int $actor, array &$rep): array
             $out[] = $unit . ': ' . arf_dispatch($conn, $cid, $b, 'contract', true, $actor ?: null, $over);
             $conn->prepare('UPDATE ars_renewal_case SET queued_for = NULL, queued_contract = NULL WHERE id = ?')->execute([$c['id']]);
             $rep['sent'][] = ['What' => 'Renewal contract (' . $over['start'] . ' to ' . $over['end'] . ')', 'unit' => $b['unit_number'], 'who' => trim($b['first_name'] . ' ' . $b['last_name']), 'to' => $b['email'],
-                'why' => arf_ends_text($b['check_out']) . '. The tenant replied that they want to renew; the contract was listed in the previous report.'];
+                'why' => arf_ends_text($b['check_out']) . '. The tenant agreed to renew' . ($c['reply_msg_at'] ? ' on ' . arf_agreed_on($c['reply_msg_at']) : '') . ($c['reply_summary'] ? ' (' . $c['reply_summary'] . ')' : '') . '; the contract was listed in the previous report.'];
             if ($actor > 0) {
                 $out[] = arf_open_reem_case($conn, $actor, $bid);
             }
@@ -847,7 +858,7 @@ function arf_send_queued(PDO $conn, int $cid, int $actor, array &$rep): array
 function arf_queued(PDO $conn, int $cid): array
 {
     arf_ensure($conn);
-    $st = $conn->prepare("SELECT c.queued_for, c.queued_contract, b.check_out, g.first_name, g.last_name, g.email, u.unit_number
+    $st = $conn->prepare("SELECT c.queued_for, c.queued_contract, c.reply_msg_at, c.reply_summary, b.check_out, g.first_name, g.last_name, g.email, u.unit_number
         FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
         WHERE c.company_id = ? AND c.queued_for IS NOT NULL AND c.queued_contract IS NOT NULL AND c.stage IN ('first_sent','reminded')" . arf_scope_sql($conn, $cid) . ' ORDER BY c.queued_for, u.unit_number');
     $st->execute([$cid]);
