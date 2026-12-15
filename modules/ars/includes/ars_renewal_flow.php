@@ -378,6 +378,24 @@ function arf_mark_sent(PDO $conn, int $caseId, int $cid): void
 }
 
 /** Staff or the reply reader set a plain stage: renew | signed | paid | declined. */
+/**
+ * Opens the same stay as a case in Reem (ARS renewals), where the renewal is priced and paid, or the move-out is recorded.
+ * Never throws: the Gmail side has already done its part, so a Reem problem comes back as a line to show.
+ */
+function arf_open_reem_case(PDO $conn, int $userId, int $bookingId): string
+{
+    require_once __DIR__ . '/ars_renewal_agent.php';
+    if (!ara_configured()) {
+        return 'Not opened in Reem: the line to Reem is not set up (ARS_REEM_URL, ARS_REEM_DOOR_KEY).';
+    }
+    try {
+        $r = ara_reem(ara_employee_code($conn, $userId), 'POST', '/start', ['booking_id' => $bookingId]);
+        return !empty($r['existing']) ? 'Already open in Reem (ARS renewals).' : 'Opened in Reem (ARS renewals): price the renewal or record the move-out there.';
+    } catch (Throwable $e) {
+        return 'Not opened in Reem: ' . $e->getMessage();
+    }
+}
+
 function arf_set_stage(PDO $conn, int $caseId, int $cid, string $stage): void
 {
     $col = ['renew' => 'renew_at', 'signed' => 'signed_at', 'paid' => 'paid_at', 'declined' => 'declined_at'][$stage] ?? null;

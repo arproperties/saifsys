@@ -129,9 +129,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $over = arf_contract_input(['rent' => $_POST['c_rent'][$caseId] ?? '', 'deposit' => $_POST['c_deposit'][$caseId] ?? '',
                     'start' => $_POST['c_start'][$caseId] ?? '', 'end' => $_POST['c_end'][$caseId] ?? '']);
                 $notes[] = arf_dispatch($conn, $cid, $b, 'contract', false, $userId, $over);
+                $notes[] = arf_open_reem_case($conn, $userId, (int)$c['booking_id']);
             } elseif (in_array($do, ['signed', 'paid', 'declined'], true)) {
                 arf_set_stage($conn, $caseId, $cid, $do);
                 $notes[] = 'Updated.';
+                if ($do === 'declined') {
+                    $notes[] = arf_open_reem_case($conn, $userId, (int)$c['booking_id']);
+                }
             }
         }
     } catch (Throwable $e) {
