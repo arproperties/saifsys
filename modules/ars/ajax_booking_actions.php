@@ -984,12 +984,20 @@ try {
 
         case 'set_security_deposit':
             $depAmount = max(0, (float)($_POST['deposit_amount'] ?? 0));
+            // The deposit can be taken in USD or EUR: typed in that currency, kept in AED at the rate given
+            $depCurrency = strtoupper(trim((string)($_POST['deposit_currency'] ?? 'AED'))) ?: 'AED';
+            $depRate = isset($_POST['deposit_fx_rate']) && trim((string)$_POST['deposit_fx_rate']) !== '' ? (float)$_POST['deposit_fx_rate'] : null;
+            $depTyped = $depAmount;
             try {
                 // Until the deposit is received nothing is posted, so the lock doesn't apply.
                 if (!in_array((string)($booking['deposit_status'] ?? 'none'), ['none', 'pending'], true)) {
                     ars_assert_financial_edit_allowed($conn, $booking, ['deposit_amount' => $depAmount]);
                 }
-                ars_booking_set_security_deposit_amount($conn, $booking, $depAmount);
+                ars_booking_set_security_deposit_amount($conn, $booking, $depAmount, $depCurrency, $depRate);
+                $depFresh = $conn->prepare('SELECT deposit_amount, deposit_currency, deposit_fx_rate FROM ars_bookings WHERE id = ?');
+                $depFresh->execute([$bookingId]);
+                $depSaved = $depFresh->fetch(PDO::FETCH_ASSOC) ?: [];
+                $depAmount = (float)($depSaved['deposit_amount'] ?? $depAmount);
             } catch (Throwable $e) {
                 echo json_encode(['success' => false, 'error' => $e->getMessage(), 'requires_amendment' => true]);
                 exit;
@@ -1001,6 +1009,9 @@ try {
                 'event_category' => 'financial',
                 'event_type' => 'deposit_amount_set',
                 'title' => 'Security deposit amount set',
+                'description' => ($depSaved['deposit_currency'] ?? 'AED') !== 'AED' && $depAmount > 0
+                    ? $depSaved['deposit_currency'] . ' ' . number_format($depTyped, 2) . ' at ' . (float)$depSaved['deposit_fx_rate'] . ' = AED ' . number_format($depAmount, 2)
+                    : null,
                 'previous_value' => (string)($booking['deposit_amount'] ?? '0'),
                 'new_value' => number_format($depAmount, 2, '.', ''),
                 'created_by' => $userId,

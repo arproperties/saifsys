@@ -28,6 +28,11 @@ function ars_deposit_ensure_schema(PDO $conn): void {
     ars_deposit_add_column($conn, 'ars_bookings', 'deposit_duplicate_note', 'VARCHAR(500) NULL DEFAULT NULL');
     // A deposit paid in parts (e.g. 500 cash + 1,500 cheque): the total received while it is still pending
     ars_deposit_add_column($conn, 'ars_bookings', 'deposit_received_amount', 'DECIMAL(12,2) NOT NULL DEFAULT 0.00');
+    // A deposit taken in USD or EUR: the currency, the amount in it and the rate (AED for 1).
+    // deposit_amount and every posting stay in AED.
+    ars_deposit_add_column($conn, 'ars_bookings', 'deposit_currency', "VARCHAR(3) NOT NULL DEFAULT 'AED'");
+    ars_deposit_add_column($conn, 'ars_bookings', 'deposit_currency_amount', 'DECIMAL(12,2) NULL DEFAULT NULL');
+    ars_deposit_add_column($conn, 'ars_bookings', 'deposit_fx_rate', 'DECIMAL(14,6) NULL DEFAULT NULL');
     // Each receipt's own details, on its ledger row
     try {
         $chk = $conn->query("SHOW TABLES LIKE 'ars_security_deposits'");
@@ -121,6 +126,60 @@ function ars_deposit_is_part_received(array $booking): bool {
 /** Ways a deposit can be received at the desk or online. */
 function ars_deposit_methods(): array {
     return ['cash' => 'Cash', 'bank_transfer' => 'Bank Transfer', 'card' => 'Card', 'cheque' => 'Cheque', 'online' => 'Online'];
+}
+
+/**
+ * Currencies a deposit can be taken in: code => [label, usual rate (AED for 1) or null].
+ * The accounts stay in AED: a USD / EUR deposit is kept with its rate and posted in AED.
+ */
+function ars_deposit_currencies(): array {
+    return [
+        'AED' => ['label' => 'AED', 'rate' => 1.0],
+        'USD' => ['label' => 'USD ($)', 'rate' => 3.6725],
+        'EUR' => ['label' => 'EUR (€)', 'rate' => null],
+    ];
+}
+
+/** The currency the deposit was taken in ('AED' unless a USD / EUR deposit with its rate). */
+function ars_deposit_currency(array $booking): string {
+    $cur = strtoupper(trim((string)($booking['deposit_currency'] ?? 'AED')));
+    if ($cur === 'AED' || !isset(ars_deposit_currencies()[$cur]) || (float)($booking['deposit_fx_rate'] ?? 0) <= 0) {
+        return 'AED';
+    }
+    return $cur;
+}
+
+/** AED for 1 unit of the deposit's currency (1 for an AED deposit). */
+function ars_deposit_fx_rate(array $booking): float {
+    return ars_deposit_currency($booking) === 'AED' ? 1.0 : (float)$booking['deposit_fx_rate'];
+}
+
+/**
+ * An AED amount of this deposit in the deposit's own currency, e.g. "USD 500.00".
+ * Empty for an AED deposit.
+ */
+function ars_deposit_in_currency(array $booking, float $aed): string {
+    $cur = ars_deposit_currency($booking);
+    if ($cur === 'AED') {
+        return '';
+    }
+    // The whole deposit: exactly what was typed, not the AED value divided back
+    $whole = abs(round($aed, 2) - round((float)($booking['deposit_amount'] ?? 0), 2)) <= 0.009 && (float)($booking['deposit_currency_amount'] ?? 0) > 0;
+    $value = $whole ? (float)$booking['deposit_currency_amount'] : $aed / ars_deposit_fx_rate($booking);
+    return $cur . ' ' . number_format($value, 2);
+}
+
+/** The rate last used for a currency in this company (to suggest it again), or the usual one. */
+function ars_deposit_last_rate(PDO $conn, int $companyId, string $currency): ?float {
+    $usual = ars_deposit_currencies()[$currency]['rate'] ?? null;
+    try {
+        $st = $conn->prepare("SELECT deposit_fx_rate FROM ars_bookings WHERE company_id = ? AND deposit_currency = ? AND deposit_fx_rate > 0 ORDER BY updated_at DESC, id DESC LIMIT 1");
+        $st->execute([$companyId, $currency]);
+        $rate = (float)$st->fetchColumn();
+        return $rate > 0 ? $rate : $usual;
+    } catch (Throwable $e) {
+        return $usual;
+    }
 }
 
 /**
@@ -342,6 +401,10 @@ function ars_booking_mark_deposit_received(
 
         $memo = trim(($method === 'cheque' ? 'Cheque #' . $chequeNo . ($chequeBank !== '' ? ' ' . $chequeBank : '') : '')
             . ($notes !== '' ? ($method === 'cheque' ? ' - ' : '') . $notes : ''));
+        // A USD / EUR deposit: the journal is in AED, its line says what was taken
+        if (($fxText = ars_deposit_in_currency($booking, $amount)) !== '') {
+            $memo = trim($fxText . ' @ ' . rtrim(rtrim(number_format(ars_deposit_fx_rate($booking), 6, '.', ''), '0'), '.') . ($memo !== '' ? ' - ' . $memo : ''));
+        }
         $journalResult = ars_post_deposit_received($conn, $booking, $amount, $method, $userId, $receiptAccountCode, [
             // The first full payment keeps the old key; a part payment gets one of its own.
             'idempotency_key' => ($token !== '' && !($complete && $already <= 0.009))
@@ -453,12 +516,34 @@ function ars_booking_request_deposit_cash(PDO $conn, array $booking): void {
 }
 
 /**
+ * Set the deposit asked for. $amount is in $currency; for USD / EUR, $rate is the AED
+ * value of 1 (the usual rate when left out). deposit_amount is always kept in AED.
+ *
  * @param array<string,mixed> $booking
  */
-function ars_booking_set_security_deposit_amount(PDO $conn, array $booking, float $amount): void {
+function ars_booking_set_security_deposit_amount(PDO $conn, array $booking, float $amount, string $currency = 'AED', ?float $rate = null): void {
     ars_deposit_ensure_schema($conn);
     $bookingId = (int)$booking['id'];
     $status = (string)($booking['deposit_status'] ?? 'none');
+
+    $currency = strtoupper(trim($currency)) ?: 'AED';
+    $currencies = ars_deposit_currencies();
+    if (!isset($currencies[$currency])) {
+        throw new RuntimeException('Choose AED, USD or EUR for the deposit.');
+    }
+    $fxAmount = null;
+    $fxRate = null;
+    if ($currency !== 'AED' && $amount > 0) {
+        $fxRate = round((float)($rate ?? $currencies[$currency]['rate'] ?? 0), 6);
+        if ($fxRate <= 0) {
+            throw new RuntimeException('Enter the exchange rate: how many AED for 1 ' . $currency . '.');
+        }
+        $fxAmount = round($amount, 2);
+        $amount = round($fxAmount * $fxRate, 2);
+    } else {
+        $currency = 'AED';
+    }
+    $fxCols = [$currency, $fxAmount, $fxRate];
 
     if ($amount > 0 && !in_array($status, ['none', 'pending'], true)) {
         throw new RuntimeException('Cannot change deposit amount after it has been received.');
@@ -473,11 +558,12 @@ function ars_booking_set_security_deposit_amount(PDO $conn, array $booking, floa
         $conn->prepare("
             UPDATE ars_bookings SET
                 deposit_amount = ?,
+                deposit_currency = ?, deposit_currency_amount = ?, deposit_fx_rate = ?,
                 deposit_status = ?,
                 deposit_received_date = IF(? = 'received', COALESCE(deposit_received_date, CURDATE()), deposit_received_date),
                 updated_at = NOW()
             WHERE id = ?
-        ")->execute([round($amount, 2), $full ? 'received' : 'pending', $full ? 'received' : 'pending', $bookingId]);
+        ")->execute(array_merge([round($amount, 2)], $fxCols, [$full ? 'received' : 'pending', $full ? 'received' : 'pending', $bookingId]));
         return;
     }
 
@@ -488,6 +574,7 @@ function ars_booking_set_security_deposit_amount(PDO $conn, array $booking, floa
         $conn->prepare("
             UPDATE ars_bookings SET
                 deposit_amount = 0,
+                deposit_currency = 'AED', deposit_currency_amount = NULL, deposit_fx_rate = NULL,
                 deposit_status = 'none',
                 deposit_cash_requested = 0,
                 deposit_payment_method = NULL,
@@ -504,6 +591,7 @@ function ars_booking_set_security_deposit_amount(PDO $conn, array $booking, floa
     $conn->prepare("
         UPDATE ars_bookings SET
             deposit_amount = ?,
+            deposit_currency = ?, deposit_currency_amount = ?, deposit_fx_rate = ?,
             deposit_status = 'pending',
             deposit_cash_requested = 0,
             deposit_payment_method = NULL,
@@ -511,7 +599,7 @@ function ars_booking_set_security_deposit_amount(PDO $conn, array $booking, floa
             deposit_duplicate_note = NULL,
             updated_at = NOW()
         WHERE id = ?
-    ")->execute([round($amount, 2), $bookingId]);
+    ")->execute(array_merge([round($amount, 2)], $fxCols, [$bookingId]));
 
     $stmt = $conn->prepare('SELECT * FROM ars_bookings WHERE id = ? LIMIT 1');
     $stmt->execute([$bookingId]);
@@ -523,7 +611,7 @@ function ars_booking_set_security_deposit_amount(PDO $conn, array $booking, floa
             'booking_id' => $bookingId,
             'event_type' => 'deposit_required',
             'title' => 'Security deposit required',
-            'message' => 'A security deposit of AED ' . number_format($amount, 2)
+            'message' => 'A security deposit of ' . ($fxAmount !== null ? $currency . ' ' . number_format($fxAmount, 2) : 'AED ' . number_format($amount, 2))
                 . ' is required for booking ' . (string)($fresh['booking_number'] ?? '') . '.',
             'cta_route' => '/guest/bookings/' . $bookingId,
         ]);
@@ -665,17 +753,23 @@ function ars_deposit_move(PDO $conn, array $from, array $to, string $note): void
             deposit_amount = ?, deposit_received_amount = ?, deposit_status = ?, deposit_received_date = ?, deposit_payment_method = ?,
             deposit_journal_id = ?, deposit_cash_requested = ?, deposit_refunded_amount = 0, deposit_forfeited_amount = 0,
             deposit_duplicate_of_booking_id = NULL, deposit_duplicate_note = NULL,
+            deposit_currency = ?, deposit_currency_amount = ?, deposit_fx_rate = ?,
             updated_at = NOW()
         WHERE id = ? AND company_id = ?
     ")->execute([
         round((float)$from['deposit_amount'], 2), round((float)($from['deposit_received_amount'] ?? 0), 2),
         (string)$from['deposit_status'], $from['deposit_received_date'] ?: null,
         $from['deposit_payment_method'] ?: null, !empty($from['deposit_journal_id']) ? (int)$from['deposit_journal_id'] : null,
-        (int)($from['deposit_cash_requested'] ?? 0), $toId, $companyId,
+        (int)($from['deposit_cash_requested'] ?? 0),
+        // taken in USD / EUR: the currency and its rate follow the deposit
+        ars_deposit_currency($from), ars_deposit_currency($from) !== 'AED' ? $from['deposit_currency_amount'] : null,
+        ars_deposit_currency($from) !== 'AED' ? $from['deposit_fx_rate'] : null,
+        $toId, $companyId,
     ]);
     $conn->prepare("
         UPDATE ars_bookings SET
             deposit_amount = 0, deposit_received_amount = 0, deposit_status = 'none', deposit_received_date = NULL, deposit_payment_method = NULL,
+            deposit_currency = 'AED', deposit_currency_amount = NULL, deposit_fx_rate = NULL,
             deposit_journal_id = NULL, deposit_cash_requested = 0, updated_at = NOW()
         WHERE id = ? AND company_id = ?
     ")->execute([$fromId, $companyId]);
@@ -979,6 +1073,7 @@ function ars_deposit_mark_duplicate(PDO $conn, array $dup, int $keepId, string $
         $conn->prepare("
             UPDATE ars_bookings SET
                 deposit_amount = 0, deposit_received_amount = 0, deposit_status = 'none', deposit_received_date = NULL, deposit_payment_method = NULL,
+                deposit_currency = 'AED', deposit_currency_amount = NULL, deposit_fx_rate = NULL,
                 deposit_journal_id = NULL, deposit_cash_requested = 0, deposit_carried_from_booking_id = NULL,
                 deposit_duplicate_of_booking_id = ?, deposit_duplicate_note = ?, updated_at = NOW()
             WHERE id = ? AND company_id = ?
