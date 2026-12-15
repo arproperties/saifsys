@@ -69,7 +69,7 @@ function arf_ensure(PDO $conn): void
     }
 }
 
-const ARF_DEFAULTS = ['auto_on' => '0', 'auto_by' => '', 'days_before' => '10', 'reminder_days' => '5', 'last_run_at' => '', 'last_run_note' => ''];
+const ARF_DEFAULTS = ['auto_on' => '0', 'auto_by' => '', 'days_before' => '10', 'reminder_days' => '5', 'last_run_at' => '', 'last_run_note' => '', 'last_run_rep' => ''];
 
 function arf_setting(PDO $conn, int $cid, string $name): string
 {
@@ -166,20 +166,20 @@ function arf_booking(PDO $conn, int $cid, int $bookingId): ?array
     return $st->fetch(PDO::FETCH_ASSOC) ?: null;
 }
 
-/** Active stays ending within $days days that have no case yet and were not already extended. */
-function arf_candidates(PDO $conn, int $cid, int $days): array
+/** Active stays ending within $days days (counted from $offset days from today: 1 = tomorrow's run) that have no case yet and were not already extended. */
+function arf_candidates(PDO $conn, int $cid, int $days, int $offset = 0): array
 {
     arf_ensure($conn);
     $st = $conn->prepare("SELECT b.id, b.booking_number, b.check_in, b.check_out, g.first_name, g.last_name, g.email, u.unit_number
         FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
         WHERE b.company_id = ? AND b.status IN ('confirmed','checked_in')
-          AND b.check_out >= CURDATE() AND b.check_out <= CURDATE() + INTERVAL ? DAY
+          AND b.check_out >= CURDATE() + INTERVAL ? DAY AND b.check_out <= CURDATE() + INTERVAL ? DAY
           AND NOT EXISTS (SELECT 1 FROM ars_renewal_case c WHERE c.booking_id = b.id)
           AND NOT EXISTS (SELECT 1 FROM ars_bookings n WHERE n.company_id = b.company_id AND n.unit_id = b.unit_id
               AND n.guest_id = b.guest_id AND n.id <> b.id AND n.status NOT IN ('cancelled','expired') AND n.check_in >= b.check_out)
         " . arf_scope_sql($conn, $cid) . "
         ORDER BY b.check_out ASC");
-    $st->execute([$cid, $days]);
+    $st->execute([$cid, $offset, $days + $offset]);
     return $st->fetchAll(PDO::FETCH_ASSOC);
 }
 
@@ -561,19 +561,8 @@ function arf_run(PDO $conn, int $cid, bool $force, ?int $userId): array
     $lines = arf_run_inner($conn, $cid, $force, $userId, $rep);
     arf_set_setting($conn, $cid, 'last_run_at', date('Y-m-d H:i:s'));
     arf_set_setting($conn, $cid, 'last_run_note', mb_substr(implode(' | ', $lines), 0, 95));
-    // The report goes to the ARS inbox after every run, on the live site only (a copy on a PC never sends it).
-    if (arf_report_live()) {
-        try {
-            [$subject, $html] = arf_report_build($conn, $cid, $rep);
-            $id = agm_send(AGM_FROM, $subject, $html);
-            agm_log($conn, $cid, null, 'report', AGM_FROM, $subject, null, $id, null, $userId);
-            $lines[] = 'Report sent to ' . AGM_FROM . '.';
-        } catch (Throwable $e) {
-            $lines[] = 'Report not sent: ' . $e->getMessage();
-        }
-    } else {
-        $lines[] = 'Report not sent: this is not the live site.';
-    }
+    // The 5 pm report (cron/ars_renewal_report.php) shows what this run did.
+    arf_set_setting($conn, $cid, 'last_run_rep', json_encode(['date' => date('Y-m-d'), 'rep' => $rep]));
     return $lines;
 }
 function arf_run_inner(PDO $conn, int $cid, bool $force, ?int $userId, array &$rep): array
@@ -736,70 +725,97 @@ function arf_report_live(): bool
     return !(defined('REEM_READ_ONLY') && REEM_READ_ONLY);
 }
 
-/** Tenants whose next automatic email is due tomorrow (the daily run is at 09:00 Dubai). */
-function arf_due_tomorrow(PDO $conn, int $cid): array
+/** What tomorrow's 09:00 run will do: 1st emails, reminders, queued contracts, and the replies it will read. */
+function arf_plan_tomorrow(PDO $conn, int $cid): array
 {
-    $days = (int)arf_setting($conn, $cid, 'days_before');
-    $rem = (int)arf_setting($conn, $cid, 'reminder_days');
-    $out = [];
-    $q = $conn->prepare("SELECT b.id, g.first_name, g.last_name, u.unit_number, b.check_out
-        FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
-        WHERE b.company_id = ? AND b.status IN ('confirmed','checked_in') AND b.check_out = CURDATE() + INTERVAL ? DAY
-          AND NOT EXISTS (SELECT 1 FROM ars_renewal_case c WHERE c.booking_id = b.id)" . arf_scope_sql($conn, $cid) . ' ORDER BY u.unit_number');
-    $q->execute([$cid, $days + 1]);
-    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        $out[] = ['What' => '1st email', 'unit' => $r['unit_number'], 'who' => trim($r['first_name'] . ' ' . $r['last_name']), 'ends' => arf_ends_text($r['check_out']), 'extra' => '1st email is due: ' . $days . ' days before check-out.'];
+    arf_ensure($conn);
+    $plan = ['first' => [], 'reminder' => [], 'contract' => arf_queued($conn, $cid), 'read' => []];
+    foreach (arf_candidates($conn, $cid, (int)arf_setting($conn, $cid, 'days_before'), 1) as $b) {
+        $plan['first'][] = $b;
     }
-    $q = $conn->prepare("SELECT c.first_at, b.check_out, g.first_name, g.last_name, u.unit_number
+    $q = $conn->prepare("SELECT c.first_at, b.check_out, g.first_name, g.last_name, g.email, u.unit_number
         FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
-        WHERE c.company_id = ? AND c.stage = 'first_sent' AND c.replied_at IS NULL AND DATE(c.first_at) + INTERVAL ? DAY = CURDATE() + INTERVAL 1 DAY"
+        WHERE c.company_id = ? AND c.stage = 'first_sent' AND c.replied_at IS NULL AND DATE(c.first_at) + INTERVAL ? DAY <= CURDATE() + INTERVAL 1 DAY"
         . arf_scope_sql($conn, $cid) . ' ORDER BY u.unit_number');
-    $q->execute([$cid, $rem]);
-    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        $out[] = ['What' => 'Reminder', 'unit' => $r['unit_number'], 'who' => trim($r['first_name'] . ' ' . $r['last_name']), 'ends' => arf_ends_text($r['check_out']), 'extra' => 'Reminder is due: no reply to the 1st email (sent ' . substr((string)$r['first_at'], 0, 10) . ').'];
-    }
-    return $out;
+    $q->execute([$cid, (int)arf_setting($conn, $cid, 'reminder_days')]);
+    $plan['reminder'] = $q->fetchAll(PDO::FETCH_ASSOC);
+    $q = $conn->prepare("SELECT c.replied_at, b.check_out, g.first_name, g.last_name, u.unit_number
+        FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
+        WHERE c.company_id = ? AND c.stage IN ('first_sent','reminded') AND c.replied_at IS NOT NULL AND c.thread_id IS NOT NULL
+          AND (c.reply_acted IS NULL OR c.reply_acted <> c.reply_msg_at)" . arf_scope_sql($conn, $cid) . ' ORDER BY u.unit_number');
+    $q->execute([$cid]);
+    $plan['read'] = $q->fetchAll(PDO::FETCH_ASSOC);
+    return $plan;
 }
 
-/** The report for one run: what was sent, what needs a person, what is coming tomorrow. Returns [subject, html]. */
-function arf_report_build(PDO $conn, int $cid, array $rep): array
+/**
+ * The 5 pm report for tomorrow's 09:00 run: what today's run did, what tomorrow's run will send (so it can be stopped),
+ * what needs a person. Returns [subject, html]. Reads only; sends nothing.
+ */
+function arf_report_build(PDO $conn, int $cid): array
 {
     $h = static fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
-    $date = date('D j M Y');
+    $saved = (array)json_decode((string)arf_setting($conn, $cid, 'last_run_rep'), true);
+    $ranToday = ($saved['date'] ?? '') === date('Y-m-d');
+    $rep = $ranToday ? (array)($saved['rep'] ?? []) : [];
     $sent = $rep['sent'] ?? [];
     $review = $rep['review'] ?? [];
-    $tomorrow = arf_due_tomorrow($conn, $cid);
-    $queuedN = count(arf_queued($conn, $cid));
-    $subject = 'ARS renewals report, ' . date('j M Y') . ': ' . ($sent ? count($sent) . ' sent' : 'nothing sent') . ($queuedN ? ', ' . $queuedN . ' contract' . ($queuedN === 1 ? '' : 's') . ' queued' : '') . ($review ? ', ' . count($review) . ' to review' : '');
+    $plan = arf_plan_tomorrow($conn, $cid);
+    $nSend = count($plan['first']) + count($plan['reminder']) + count($plan['contract']);
+    $tom = date('D j M', strtotime('+1 day'));
+    $subject = 'ARS renewals, tomorrow\'s 09:00 run (' . $tom . '): ' . ($nSend ? $nSend . ' to send' : 'nothing to send')
+        . ($plan['read'] ? ', ' . count($plan['read']) . ' repl' . (count($plan['read']) === 1 ? 'y' : 'ies') . ' to read' : '') . ($review ? ', ' . count($review) . ' to review' : '');
     $row = static fn(string $a, string $b, string $c, string $d = '') => '<tr style="vertical-align:top"><td style="padding:3px 10px 3px 0"><b>' . $a . '</b></td><td style="padding:3px 10px 3px 0">' . $b . '</td><td style="padding:3px 10px 3px 0;color:#555">' . $c . '</td><td style="padding:3px 0">' . $d . '</td></tr>';
-    $html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222"><p>ARS renewals: report of today\'s run (' . $h($date) . ').</p>';
-    if (($rep['stopped'] ?? '') !== '') {
-        $html .= '<p style="color:#b00"><b>The run stopped:</b> ' . $h($rep['stopped']) . '</p>';
-    }
-    $html .= '<h3 style="margin:14px 0 4px">Sent today</h3>';
-    if ($sent) {
+    $head = static fn(string $t) => '<h3 style="margin:14px 0 4px">' . $t . '</h3>';
+    $who = static fn(array $r) => trim(($r['first_name'] ?? '') . ' ' . ($r['last_name'] ?? ''));
+    $html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222"><p>ARS renewals, report of ' . $h(date('D j M Y')) . ' for tomorrow\'s run at 09:00.</p>';
+
+    $html .= $head('Tomorrow at 09:00 the run will send');
+    if ($nSend) {
         $html .= '<table>';
-        foreach ($sent as $x) {
-            $html .= $row($h($x['What']), 'Unit ' . $h($x['unit']) . ', ' . $h($x['who']), $h($x['to']), $h($x['why'] ?? ''));
-        }
-        $html .= '</table>';
-    } else {
-        $html .= '<p>Nothing was sent today.</p>';
-    }
-    $queued = arf_queued($conn, $cid);
-    $html .= '<h3 style="margin:14px 0 4px">Contracts to be sent at the next run</h3>';
-    if ($queued) {
-        $html .= '<table>';
-        foreach ($queued as $q) {
+        foreach ($plan['contract'] as $q) {
             $o = (array)json_decode((string)$q['queued_contract'], true);
-            $html .= $row('Renewal contract', 'Unit ' . $h($q['unit_number']) . ', ' . $h(trim($q['first_name'] . ' ' . $q['last_name'])) . ' (' . $h($q['email']) . ')',
-                $h(arf_ends_text($q['check_out'])), ($q['reply_msg_at'] ? 'Agreed by email on ' . $h(arf_agreed_on($q['reply_msg_at'])) . ($q['reply_summary'] ? ' (' . $h($q['reply_summary']) . ')' : '') . '. ' : '') . 'Rent AED ' . $h($o['rent'] ?? '') . ($o['deposit'] ?? '' ? ', deposit AED ' . $h($o['deposit']) : '') . ', ' . $h($o['start'] ?? '') . ' to ' . $h($o['end'] ?? '') . '. Goes out ' . $h(date('D j M', strtotime((string)$q['queued_for']))) . ' at 09:00.');
+            $html .= $row('Renewal contract', 'Unit ' . $h($q['unit_number']) . ', ' . $h($who($q)) . ' (' . $h($q['email']) . ')', $h(arf_ends_text($q['check_out'])),
+                ($q['reply_msg_at'] ? 'Agreed by email on ' . $h(arf_agreed_on($q['reply_msg_at'])) . ($q['reply_summary'] ? ' (' . $h($q['reply_summary']) . ')' : '') . '. ' : '')
+                . 'Rent AED ' . $h($o['rent'] ?? '') . (($o['deposit'] ?? '') ? ', deposit AED ' . $h($o['deposit']) : '') . ', ' . $h($o['start'] ?? '') . ' to ' . $h($o['end'] ?? '') . '.');
+        }
+        foreach ($plan['reminder'] as $r) {
+            $html .= $row('Reminder', 'Unit ' . $h($r['unit_number']) . ', ' . $h($who($r)) . ' (' . $h($r['email']) . ')', $h(arf_ends_text($r['check_out'])), 'No reply to the 1st email (sent ' . $h(substr((string)$r['first_at'], 0, 10)) . ').');
+        }
+        foreach ($plan['first'] as $b) {
+            $html .= $row('1st email', 'Unit ' . $h($b['unit_number']) . ', ' . $h($who($b)) . ' (' . $h($b['email']) . ')', $h(arf_ends_text($b['check_out'])), 'Asks whether they want to extend or leave.');
         }
         $html .= '</table><p style="color:#555;margin:4px 0">To stop one: untick the tenant, press Negotiating, or click Not renewing on the page.</p>';
     } else {
-        $html .= '<p>No contract is waiting.</p>';
+        $html .= '<p>Nothing will be sent tomorrow.</p>';
     }
-    $html .= '<h3 style="margin:14px 0 4px">Needs your review</h3>';
+    if ($plan['read']) {
+        $html .= $head('Tomorrow the run will also read these replies');
+        $html .= '<table>';
+        foreach ($plan['read'] as $r) {
+            $html .= $row('Unit ' . $h($r['unit_number']), $h($who($r)), $h(arf_ends_text($r['check_out'])), 'Replied ' . $h(substr((string)$r['replied_at'], 0, 10)) . '. If they agree to renew, the contract is queued and goes out the day after.');
+        }
+        $html .= '</table>';
+    }
+
+    $html .= $head('Today\'s run');
+    if (!$ranToday) {
+        $html .= '<p style="color:#b00">The run did not report today. Check that the 09:00 job is running' . (arf_setting($conn, $cid, 'auto_on') === '1' ? '' : ' (Automatic is OFF)') . '.</p>';
+    } else {
+        if (($rep['stopped'] ?? '') !== '') {
+            $html .= '<p style="color:#b00"><b>The run stopped:</b> ' . $h($rep['stopped']) . '</p>';
+        }
+        if ($sent) {
+            $html .= '<table>';
+            foreach ($sent as $x) {
+                $html .= $row($h($x['What']), 'Unit ' . $h($x['unit']) . ', ' . $h($x['who']), $h($x['to']), $h($x['why'] ?? ''));
+            }
+            $html .= '</table>';
+        } else {
+            $html .= '<p>Nothing was sent today.</p>';
+        }
+    }
+    $html .= $head('Needs your review');
     if ($review) {
         $html .= '<table>';
         foreach ($review as $x) {
@@ -809,18 +825,8 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
     } else {
         $html .= '<p>Nothing to review.</p>';
     }
-    $html .= '<h3 style="margin:14px 0 4px">Coming up tomorrow</h3>';
-    if ($tomorrow) {
-        $html .= '<table>';
-        foreach ($tomorrow as $x) {
-            $html .= $row($h($x['What']), 'Unit ' . $h($x['unit']) . ', ' . $h($x['who']), $h($x['ends'] ?? ''), $h($x['extra']));
-        }
-        $html .= '</table>';
-    } else {
-        $html .= '<p>Nothing is due tomorrow.</p>';
-    }
     $html .= '<p style="margin-top:16px">To review, open <a href="' . ARF_PAGE_URL . '">ARS &rarr; Settings &rarr; Renewals by Gmail</a> (Show thread, Negotiating, Tenant said yes, Not renewing).</p>'
-        . '<p style="color:#888;font-size:12px">Sent automatically after each run. Replies to tenants are never sent from this report.</p></div>';
+        . '<p style="color:#888;font-size:12px">Sent automatically at 5 pm. Replies to tenants are never sent from this report.</p></div>';
     return [$subject, $html];
 }
 
