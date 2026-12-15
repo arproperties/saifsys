@@ -32,9 +32,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_POST['case_id'] = $caseId = (int)$ca[1];
         }
         $pa = explode('|', (string)($_POST['pause_action'] ?? ''));
-        if (count($pa) === 2 && in_array($pa[0], ['pause', 'resume'], true)) {
-            arf_set_pause($conn, $cid, (int)$pa[1], $pa[0] === 'pause');
-            $notes[] = $pa[0] === 'pause' ? 'Paused: no automatic email goes to this tenant until you resume.' : 'Resumed: automatic emails can go to this tenant again.';
+        if (count($pa) === 2 && in_array($pa[0], ['pause', 'resume', 'resume_terms'], true)) {
+            $pbid = (int)$pa[1];
+            if ($pa[0] === 'resume_terms') {
+                $agreed = arf_contract_input(['rent' => $_POST['t_rent'][$pbid] ?? '', 'deposit' => $_POST['t_deposit'][$pbid] ?? '',
+                    'start' => $_POST['t_start'][$pbid] ?? '', 'end' => $_POST['t_end'][$pbid] ?? '']);
+                arf_set_terms($conn, $cid, $pbid, $agreed);
+            } elseif ($pa[0] === 'resume') {
+                arf_set_terms($conn, $cid, $pbid, null);
+            }
+            arf_set_pause($conn, $cid, $pbid, $pa[0] === 'pause');
+            $notes[] = $pa[0] === 'pause' ? 'Paused: no automatic email goes to this tenant until you resume.'
+                : ($pa[0] === 'resume_terms' ? 'Resumed with the agreed price and dates: if the tenant now says yes, the contract is queued with these figures.' : 'Resumed at the standard terms: automatic emails can go to this tenant again.');
             $do = '';
             $caseId = 0;
         }
@@ -180,6 +189,7 @@ $logRows->execute([$cid]);
 $logRows = $logRows->fetchAll(PDO::FETCH_ASSOC);
 
 $pausedSet = array_flip(arf_paused_ids($conn, $cid));
+$termsMap = arf_all_terms($conn, $cid);
 $canPause = static fn(array $st): bool => !in_array($st['stage'], ['contract_sent', 'contract_draft', 'signed', 'paid', 'declined'], true);
 /** The agreed figures for the contract, prefilled with the current ones. Names are arrays keyed by the case id. */
 $renewFields = function (array $row, int $caseId): string {
@@ -323,6 +333,10 @@ ars_shell_begin([
                 if ($isPaused) {
                     $lines[] = '<span class="badge bg-warning text-dark">Negotiating: automatic emails paused</span>';
                 }
+                if (!empty($termsMap[(int)$st['booking_id']])) {
+                    $tm = $termsMap[(int)$st['booking_id']];
+                    $lines[] = '<span class="badge bg-success">Agreed price saved</span> <span class="small">AED ' . h($tm['rent']) . ', ' . h($tm['start']) . ' to ' . h($tm['end']) . ': a "yes" is queued with these figures.</span>';
+                }
                 if ($next['kind']) {
                     $sendDay = max($next['date'], $nowH0 < 9 ? date('Y-m-d') : date('Y-m-d', strtotime('+1 day')));
                     $note = !$isAuto ? 'tick Auto to send it' : ($set['auto_on'] === '1' ? 'will send automatically' : 'Automatic is OFF');
@@ -332,8 +346,18 @@ ars_shell_begin([
                 echo '<div class="stat">' . implode('', $lines) . '</div>';
             ?></td>
             <?php $hasThread = $st['replied_at'] && $st['thread_id'] && in_array($st['stage'], ['first_sent', 'reminded'], true); ?>
-            <td class="text-end text-nowrap"><?php if ($isPaused): ?><button name="pause_action" value="resume|<?= (int)$st['booking_id'] ?>" class="btn btn-sm btn-warning py-0" title="Let the automatic emails go to this tenant again">Resume</button> <?php endif; ?><?php if ($hasThread): ?><button type="button" class="btn btn-sm btn-info py-0" data-bs-toggle="collapse" data-bs-target="#thr<?= (int)$st['booking_id'] ?>">Show thread</button>
+            <td class="text-end text-nowrap"><?php if ($isPaused): ?><button type="button" class="btn btn-sm btn-warning py-0" data-bs-toggle="collapse" data-bs-target="#res<?= (int)$st['booking_id'] ?>" title="Let the automatic emails go to this tenant again">Resume</button> <?php endif; ?><?php if ($hasThread): ?><button type="button" class="btn btn-sm btn-info py-0" data-bs-toggle="collapse" data-bs-target="#thr<?= (int)$st['booking_id'] ?>">Show thread</button>
             <?php elseif ($preview): ?><button type="button" class="btn btn-sm btn-outline-secondary py-0" data-bs-toggle="collapse" data-bs-target="#<?= $rid ?>">Show</button><?php endif; ?></td></tr>
+        <?php if ($isPaused): $rb = (int)$st['booking_id']; $rd0 = $termsMap[$rb] ?? arf_contract_defaults($st);
+            $rf = static fn(string $n, string $l, string $v, string $t = 'text', string $w = '110px') => '<label class="small d-flex flex-column mb-0">' . $l . '<input type="' . $t . '" name="' . $n . '[' . $rb . ']" value="' . h($v) . '" class="form-control form-control-sm" style="width:' . $w . '"></label>'; ?>
+        <tr class="stay-row-detail"><td colspan="7" class="p-0"><div class="collapse" id="res<?= $rb ?>"><div class="mailbox">
+            <div class="small fw-semibold mb-1">Negotiation finished? Enter the price and dates you agreed. If the tenant then says yes, the contract goes out with these.</div>
+            <div class="d-flex flex-wrap gap-2 align-items-end"><?= $rf('t_rent', 'Rent (total)', (string)$rd0['rent']) . $rf('t_deposit', 'Deposit', (string)$rd0['deposit']) . $rf('t_start', 'Contract from', (string)$rd0['start'], 'date', '140px') . $rf('t_end', 'Contract to', (string)$rd0['end'], 'date', '140px') ?></div>
+            <div class="d-flex gap-2 mt-2">
+                <button name="pause_action" value="resume_terms|<?= $rb ?>" class="btn btn-sm btn-warning" onclick="return confirm('Resume the automatic emails and keep this agreed price for the contract?');">Resume with these terms</button>
+                <button name="pause_action" value="resume|<?= $rb ?>" class="btn btn-sm btn-outline-secondary" onclick="return confirm('Resume at the standard terms (the booking\'s own price)?');">Resume at the standard terms</button>
+            </div></div></div></td></tr>
+        <?php endif; ?>
         <?php if ($hasThread): ?>
         <tr class="stay-row-detail"><td colspan="7" class="p-0"><div class="collapse arf-thread" id="thr<?= (int)$st['booking_id'] ?>" data-url="ajax_renewal_thread.php?booking_id=<?= (int)$st['booking_id'] ?>"><div class="mailbox">
             <div class="thread-body small text-muted">Loading the conversation from Gmail...</div>

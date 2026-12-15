@@ -34,6 +34,9 @@ function arf_ensure(PDO $conn): void
     $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_pause (
         company_id INT NOT NULL, booking_id INT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (company_id, booking_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_terms (
+        company_id INT NOT NULL, booking_id INT NOT NULL, terms TEXT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (company_id, booking_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_unit (
         company_id INT NOT NULL, unit_id INT NOT NULL, PRIMARY KEY (company_id, unit_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     $conn->exec("CREATE TABLE IF NOT EXISTS ars_renewal_case (
@@ -112,6 +115,29 @@ function arf_set_pause(PDO $conn, int $cid, int $bookingId, bool $pause): void
     } else {
         $conn->prepare('DELETE FROM ars_renewal_pause WHERE company_id = ? AND booking_id = ?')->execute([$cid, $bookingId]);
     }
+}
+
+/** The price and dates staff agreed after a negotiation. The next "wants to renew" reply is queued with these, not the booking's own figures. */
+function arf_all_terms(PDO $conn, int $cid): array
+{
+    arf_ensure($conn);
+    $st = $conn->prepare('SELECT booking_id, terms FROM ars_renewal_terms WHERE company_id = ?');
+    $st->execute([$cid]);
+    $out = [];
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $out[(int)$r['booking_id']] = (array)json_decode((string)$r['terms'], true);
+    }
+    return $out;
+}
+
+function arf_set_terms(PDO $conn, int $cid, int $bookingId, ?array $terms): void
+{
+    arf_ensure($conn);
+    if ($terms === null) {
+        $conn->prepare('DELETE FROM ars_renewal_terms WHERE company_id = ? AND booking_id = ?')->execute([$cid, $bookingId]);
+        return;
+    }
+    $conn->prepare('REPLACE INTO ars_renewal_terms (company_id, booking_id, terms) VALUES (?,?,?)')->execute([$cid, $bookingId, json_encode($terms)]);
 }
 
 function arf_selected(PDO $conn, int $cid): array
@@ -657,18 +683,22 @@ function arf_follow_replies(PDO $conn, int $cid, int $actor, bool $dry, ?array &
                 continue; // this reply was already acted on
             }
             if ($rd['intent'] === 'renew') {
-                $over = arf_contract_defaults($b);
-                if ($rd['new_end'] !== '' && $rd['new_end'] > $over['start']) {
+                $agreed = arf_all_terms($conn, $cid)[$bid] ?? null;
+                $over = $agreed ?: arf_contract_defaults($b);
+                if (!$agreed && $rd['new_end'] !== '' && $rd['new_end'] > $over['start']) {
                     $over['end'] = $rd['new_end'];
                 }
                 $over = arf_contract_input($over);
                 if ($dry) {
-                    $out[] = $unit . ': wants to renew, would queue the contract (' . $over['start'] . ' to ' . $over['end'] . ').';
+                    $out[] = $unit . ': wants to renew, would queue the contract (' . $over['start'] . ' to ' . $over['end'] . ($agreed ? ', at the agreed price' : '') . ').';
                     continue;
                 }
                 $due = date('Y-m-d', strtotime('+1 day'));
                 $conn->prepare('UPDATE ars_renewal_case SET queued_for = ?, queued_contract = ? WHERE id = ?')->execute([$due, json_encode($over), $c['id']]);
-                $out[] = $unit . ': wants to renew. The contract is queued for the next run (' . $due . ').';
+                if ($agreed) {
+                    arf_set_terms($conn, $cid, $bid, null); // used once
+                }
+                $out[] = $unit . ': wants to renew. The contract is queued for the next run (' . $due . ')' . ($agreed ? ' at the agreed price' : '') . '.';
             } elseif ($rd['intent'] === 'negotiating') {
                 $out[] = $unit . ': negotiating, ' . ($dry ? 'would pause' : 'automatic emails paused') . '. Staff take over.';
                 $rep['review'][] = ['bid' => $bid, 'unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Negotiating: ' . $rd['summary'] . ' (automatic emails paused; reply from Gmail)'];
