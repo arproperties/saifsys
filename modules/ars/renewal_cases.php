@@ -173,6 +173,7 @@ $logRows->execute([$cid]);
 $logRows = $logRows->fetchAll(PDO::FETCH_ASSOC);
 
 $pausedSet = array_flip(arf_paused_ids($conn, $cid));
+$canPause = static fn(array $st): bool => !in_array($st['stage'], ['contract_sent', 'contract_draft', 'signed', 'paid', 'declined'], true);
 /** The agreed figures for the contract, prefilled with the current ones. Names are arrays keyed by the case id. */
 $renewFields = function (array $row, int $caseId): string {
     $d = arf_contract_defaults($row);
@@ -319,7 +320,7 @@ ars_shell_begin([
                 echo '<div class="stat">' . implode('', $lines) . '</div>';
             ?></td>
             <?php $hasThread = $st['replied_at'] && $st['thread_id'] && in_array($st['stage'], ['first_sent', 'reminded'], true); ?>
-            <td class="text-end text-nowrap"><?php if (!in_array($st['stage'], ['contract_sent', 'contract_draft', 'signed', 'paid', 'declined'], true)): ?><button name="pause_action" value="<?= $isPaused ? 'resume' : 'pause' ?>|<?= (int)$st['booking_id'] ?>" class="btn btn-sm <?= $isPaused ? 'btn-warning' : 'btn-outline-warning' ?> py-0" title="<?= $isPaused ? 'Resume the automatic emails' : 'Negotiating: pause the automatic emails for this tenant' ?>"><?= $isPaused ? 'Resume' : 'Negotiating' ?></button> <?php endif; ?><?php if ($hasThread): ?><button type="button" class="btn btn-sm btn-info py-0" data-bs-toggle="collapse" data-bs-target="#thr<?= (int)$st['booking_id'] ?>">Show thread</button>
+            <td class="text-end text-nowrap"><?php if ($isPaused): ?><button name="pause_action" value="resume|<?= (int)$st['booking_id'] ?>" class="btn btn-sm btn-warning py-0" title="Let the automatic emails go to this tenant again">Resume</button> <?php endif; ?><?php if ($hasThread): ?><button type="button" class="btn btn-sm btn-info py-0" data-bs-toggle="collapse" data-bs-target="#thr<?= (int)$st['booking_id'] ?>">Show thread</button>
             <?php elseif ($preview): ?><button type="button" class="btn btn-sm btn-outline-secondary py-0" data-bs-toggle="collapse" data-bs-target="#<?= $rid ?>">Show</button><?php endif; ?></td></tr>
         <?php if ($hasThread): ?>
         <tr class="stay-row-detail"><td colspan="7" class="p-0"><div class="collapse arf-thread" id="thr<?= (int)$st['booking_id'] ?>" data-url="ajax_renewal_thread.php?booking_id=<?= (int)$st['booking_id'] ?>"><div class="mailbox">
@@ -328,6 +329,7 @@ ars_shell_begin([
             <div class="d-flex gap-2 mt-2">
                 <button name="case_action" value="renew|<?= (int)$st['case_id'] ?>" class="btn btn-sm btn-success" onclick="return confirm('Make the renewal contract with these figures and save it as a Gmail draft?');">Tenant said yes: make contract</button>
                 <button name="case_action" value="declined|<?= (int)$st['case_id'] ?>" class="btn btn-sm btn-outline-secondary" onclick="return confirm('Mark as not renewing?');">Not renewing</button>
+                <?php if (!$isPaused): ?><button name="pause_action" value="pause|<?= (int)$st['booking_id'] ?>" class="btn btn-sm btn-outline-warning ms-auto" title="Pause the automatic emails to this tenant while you negotiate">Negotiating: pause automatic emails</button><?php endif; ?>
             </div></div></div></td></tr>
         <?php elseif ($preview): ?>
         <tr class="stay-row-detail"><td colspan="7" class="p-0"><div class="collapse" id="<?= $rid ?>"><div class="mailbox">
@@ -350,6 +352,7 @@ ars_shell_begin([
                 <button type="button" class="btn btn-sm btn-outline-dark" onclick="var w=document.getElementById('wording');bootstrap.Collapse.getOrCreateInstance(w,{toggle:false}).show();w.scrollIntoView({behavior:'smooth'})">Edit wording</button>
                 <button name="mail_action" value="test|<?= (int)$st['booking_id'] ?>|<?= $pk ?>" class="btn btn-sm btn-outline-primary"<?= $connected ? '' : ' disabled' ?>>Send test mail to <?= h(AGM_TEST_TO) ?></button>
                 <button name="mail_action" value="draft|<?= (int)$st['booking_id'] ?>|<?= $pk ?>" class="btn btn-sm btn-outline-secondary"<?= ($connected && $st['email']) ? '' : ' disabled' ?>>Save as draft in Gmail</button>
+                <?php if (!$isPaused && $canPause($st)): ?><button name="pause_action" value="pause|<?= (int)$st['booking_id'] ?>" class="btn btn-sm btn-outline-warning ms-auto" title="Pause the automatic emails to this tenant while you negotiate">Negotiating: pause automatic emails</button><?php endif; ?>
             </div>
         </div></div></td></tr>
         <?php endif; ?>
