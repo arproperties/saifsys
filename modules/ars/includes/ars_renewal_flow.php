@@ -585,7 +585,8 @@ function arf_run_inner(PDO $conn, int $cid, bool $force, ?int $userId, array &$r
     foreach (arf_candidates($conn, $cid, (int)arf_setting($conn, $cid, 'days_before')) as $b) {
         try {
             $out[] = arf_dispatch($conn, $cid, $b, 'first', true, $userId);
-            $rep['sent'][] = ['What' => '1st email', 'unit' => $b['unit_number'], 'who' => trim($b['first_name'] . ' ' . $b['last_name']), 'to' => $b['email']];
+            $rep['sent'][] = ['What' => '1st email', 'unit' => $b['unit_number'], 'who' => trim($b['first_name'] . ' ' . $b['last_name']), 'to' => $b['email'],
+                'why' => arf_ends_text($b['check_out']) . '. Asked whether they want to extend or leave.'];
         } catch (Throwable $e) {
             $out[] = 'Skipped Unit ' . $b['unit_number'] . ': ' . $e->getMessage();
             $rep['review'][] = ['unit' => $b['unit_number'], 'who' => trim($b['first_name'] . ' ' . $b['last_name']), 'why' => '1st email not sent: ' . $e->getMessage()];
@@ -595,7 +596,8 @@ function arf_run_inner(PDO $conn, int $cid, bool $force, ?int $userId, array &$r
         try {
             $b = arf_booking($conn, $cid, (int)$c['booking_id']);
             $out[] = arf_dispatch($conn, $cid, $b, 'reminder', true, $userId);
-            $rep['sent'][] = ['What' => 'Reminder', 'unit' => $b['unit_number'], 'who' => trim($b['first_name'] . ' ' . $b['last_name']), 'to' => $b['email']];
+            $rep['sent'][] = ['What' => 'Reminder', 'unit' => $b['unit_number'], 'who' => trim($b['first_name'] . ' ' . $b['last_name']), 'to' => $b['email'],
+                'why' => arf_ends_text($b['check_out']) . '. No reply to the 1st email (sent ' . substr((string)$c['first_at'], 0, 10) . ').'];
         } catch (Throwable $e) {
             $out[] = 'Reminder skipped: ' . $e->getMessage();
             $rep['review'][] = ['unit' => $b['unit_number'] ?? '?', 'who' => '', 'why' => 'Reminder not sent: ' . $e->getMessage()];
@@ -669,23 +671,24 @@ function arf_follow_replies(PDO $conn, int $cid, int $actor, bool $dry, ?array &
                     continue;
                 }
                 $out[] = $unit . ': wants to renew. ' . arf_dispatch($conn, $cid, $b, 'contract', true, $actor, $over);
-                $rep['sent'][] = ['What' => 'Renewal contract (' . $over['start'] . ' to ' . $over['end'] . ')', 'unit' => $b['unit_number'], 'who' => $who, 'to' => $b['email']];
+                $rep['sent'][] = ['What' => 'Renewal contract (' . $over['start'] . ' to ' . $over['end'] . ')', 'unit' => $b['unit_number'], 'who' => $who, 'to' => $b['email'],
+                    'why' => arf_ends_text($b['check_out']) . '. The tenant replied that they want to renew: ' . $rd['summary']];
                 $out[] = arf_open_reem_case($conn, $actor, $bid);
             } elseif ($rd['intent'] === 'negotiating') {
                 $out[] = $unit . ': negotiating, ' . ($dry ? 'would pause' : 'automatic emails paused') . '. Staff take over.';
-                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'why' => 'Negotiating: ' . $rd['summary'] . ' (automatic emails paused; reply from Gmail)'];
+                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Negotiating: ' . $rd['summary'] . ' (automatic emails paused; reply from Gmail)'];
                 if (!$dry) {
                     arf_set_pause($conn, $cid, $bid, true);
                 }
             } elseif ($rd['intent'] === 'move_out') {
                 $out[] = $unit . ': leaving, ' . ($dry ? 'would open' : 'opened') . ' in Reem. Staff confirm with "Not renewing".';
-                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'why' => 'Leaving: ' . $rd['summary'] . ' (click "Not renewing" to confirm)'];
+                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Leaving: ' . $rd['summary'] . ' (click "Not renewing" to confirm)'];
                 if (!$dry) {
                     arf_open_reem_case($conn, $actor, $bid);
                 }
             } else {
                 $out[] = $unit . ': the reply is unclear. Staff please read the thread.';
-                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'why' => 'Unclear reply: ' . $rd['summary'] . ' (read the thread)'];
+                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Unclear reply: ' . $rd['summary'] . ' (read the thread)'];
             }
             if (!$dry) {
                 $conn->prepare('UPDATE ars_renewal_case SET reply_acted = reply_msg_at WHERE id = ?')->execute([$c['id']]);
@@ -696,6 +699,16 @@ function arf_follow_replies(PDO $conn, int $cid, int $actor, bool $dry, ?array &
         }
     }
     return $out;
+}
+
+/** "ends Fri 25 Dec 2026, in 10 days" for a check-out date. */
+function arf_ends_text(?string $checkOut): string
+{
+    if (!$checkOut) {
+        return '';
+    }
+    $n = (int)round((strtotime($checkOut) - strtotime(date('Y-m-d'))) / 86400);
+    return 'ends ' . date('D j M Y', strtotime($checkOut)) . ($n > 0 ? ', in ' . $n . ' day' . ($n === 1 ? '' : 's') : ($n === 0 ? ', today' : ', ' . (-$n) . ' day' . ($n === -1 ? '' : 's') . ' ago'));
 }
 
 const ARF_PAGE_URL = 'https://sys.saifholdinggroup.com/modules/ars/renewal_cases.php';
@@ -718,15 +731,15 @@ function arf_due_tomorrow(PDO $conn, int $cid): array
           AND NOT EXISTS (SELECT 1 FROM ars_renewal_case c WHERE c.booking_id = b.id)" . arf_scope_sql($conn, $cid) . ' ORDER BY u.unit_number');
     $q->execute([$cid, $days + 1]);
     foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        $out[] = ['What' => '1st email', 'unit' => $r['unit_number'], 'who' => trim($r['first_name'] . ' ' . $r['last_name']), 'extra' => 'check-out ' . $r['check_out']];
+        $out[] = ['What' => '1st email', 'unit' => $r['unit_number'], 'who' => trim($r['first_name'] . ' ' . $r['last_name']), 'ends' => arf_ends_text($r['check_out']), 'extra' => '1st email is due: ' . $days . ' days before check-out.'];
     }
-    $q = $conn->prepare("SELECT c.first_at, g.first_name, g.last_name, u.unit_number
+    $q = $conn->prepare("SELECT c.first_at, b.check_out, g.first_name, g.last_name, u.unit_number
         FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
         WHERE c.company_id = ? AND c.stage = 'first_sent' AND c.replied_at IS NULL AND DATE(c.first_at) + INTERVAL ? DAY = CURDATE() + INTERVAL 1 DAY"
         . arf_scope_sql($conn, $cid) . ' ORDER BY u.unit_number');
     $q->execute([$cid, $rem]);
     foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        $out[] = ['What' => 'Reminder', 'unit' => $r['unit_number'], 'who' => trim($r['first_name'] . ' ' . $r['last_name']), 'extra' => '1st email sent ' . substr((string)$r['first_at'], 0, 10)];
+        $out[] = ['What' => 'Reminder', 'unit' => $r['unit_number'], 'who' => trim($r['first_name'] . ' ' . $r['last_name']), 'ends' => arf_ends_text($r['check_out']), 'extra' => 'Reminder is due: no reply to the 1st email (sent ' . substr((string)$r['first_at'], 0, 10) . ').'];
     }
     return $out;
 }
@@ -740,7 +753,7 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
     $review = $rep['review'] ?? [];
     $tomorrow = arf_due_tomorrow($conn, $cid);
     $subject = 'ARS renewals report, ' . date('j M Y') . ': ' . ($sent ? count($sent) . ' sent' : 'nothing sent') . ($review ? ', ' . count($review) . ' to review' : '');
-    $row = static fn(string $a, string $b, string $c) => '<tr><td style="padding:3px 10px 3px 0"><b>' . $a . '</b></td><td style="padding:3px 10px 3px 0">' . $b . '</td><td style="padding:3px 0;color:#555">' . $c . '</td></tr>';
+    $row = static fn(string $a, string $b, string $c, string $d = '') => '<tr style="vertical-align:top"><td style="padding:3px 10px 3px 0"><b>' . $a . '</b></td><td style="padding:3px 10px 3px 0">' . $b . '</td><td style="padding:3px 10px 3px 0;color:#555">' . $c . '</td><td style="padding:3px 0">' . $d . '</td></tr>';
     $html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222"><p>ARS renewals: report of today\'s run (' . $h($date) . ').</p>';
     if (($rep['stopped'] ?? '') !== '') {
         $html .= '<p style="color:#b00"><b>The run stopped:</b> ' . $h($rep['stopped']) . '</p>';
@@ -749,7 +762,7 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
     if ($sent) {
         $html .= '<table>';
         foreach ($sent as $x) {
-            $html .= $row($h($x['What']), 'Unit ' . $h($x['unit']) . ', ' . $h($x['who']), $h($x['to']));
+            $html .= $row($h($x['What']), 'Unit ' . $h($x['unit']) . ', ' . $h($x['who']), $h($x['to']), $h($x['why'] ?? ''));
         }
         $html .= '</table>';
     } else {
@@ -759,7 +772,7 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
     if ($review) {
         $html .= '<table>';
         foreach ($review as $x) {
-            $html .= $row($x['unit'] !== '' ? 'Unit ' . $h($x['unit']) : '', $h($x['who']), $h($x['why']));
+            $html .= $row($x['unit'] !== '' ? 'Unit ' . $h($x['unit']) : '', $h($x['who']), $h($x['ends'] ?? ''), $h($x['why']));
         }
         $html .= '</table>';
     } else {
@@ -769,7 +782,7 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
     if ($tomorrow) {
         $html .= '<table>';
         foreach ($tomorrow as $x) {
-            $html .= $row($h($x['What']), 'Unit ' . $h($x['unit']) . ', ' . $h($x['who']), $h($x['extra']));
+            $html .= $row($h($x['What']), 'Unit ' . $h($x['unit']) . ', ' . $h($x['who']), $h($x['ends'] ?? ''), $h($x['extra']));
         }
         $html .= '</table>';
     } else {
