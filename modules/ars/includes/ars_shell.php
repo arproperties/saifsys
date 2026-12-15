@@ -248,7 +248,7 @@ if (!function_exists('ars_shell_nav_items')) {
                 'label' => 'Settings',
                 'icon' => 'settings',
                 'href' => 'settings.php',
-                'active' => $is(['settings.php', 'pricing.php', 'document_branding.php', 'airbnb_sync.php', 'renewal_agent.php']),
+                'active' => $is(['settings.php', 'pricing.php', 'document_branding.php', 'airbnb_sync.php', 'renewal_agent.php', 'renewal_cases.php']),
                 'visible' => true,
                 'children' => [
                     [
@@ -285,6 +285,13 @@ if (!function_exists('ars_shell_nav_items')) {
                         'icon' => 'refresh-cw',
                         'href' => 'renewal_agent.php',
                         'active' => $is(['renewal_agent.php']),
+                    ],
+                    [
+                        'id' => 'set-renewals-gmail',
+                        'label' => 'Renewals by Gmail',
+                        'icon' => 'mail',
+                        'href' => 'renewal_cases.php',
+                        'active' => $is(['renewal_cases.php']),
                     ],
                 ],
             ];
