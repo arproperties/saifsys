@@ -63,6 +63,10 @@ function arf_ensure(PDO $conn): void
     if (!$conn->query("SHOW COLUMNS FROM ars_renewal_case LIKE 'reply_acted'")->fetch()) {
         $conn->exec('ALTER TABLE ars_renewal_case ADD COLUMN reply_acted INT NULL');
     }
+    // A renewal contract waiting for the next run: the figures and the day it goes out (so the report can show them first).
+    if (!$conn->query("SHOW COLUMNS FROM ars_renewal_case LIKE 'queued_for'")->fetch()) {
+        $conn->exec('ALTER TABLE ars_renewal_case ADD COLUMN queued_for DATE NULL, ADD COLUMN queued_contract TEXT NULL');
+    }
 }
 
 const ARF_DEFAULTS = ['auto_on' => '0', 'auto_by' => '', 'days_before' => '10', 'reminder_days' => '5', 'last_run_at' => '', 'last_run_note' => ''];
@@ -603,7 +607,10 @@ function arf_run_inner(PDO $conn, int $cid, bool $force, ?int $userId, array &$r
             $rep['review'][] = ['unit' => $b['unit_number'] ?? '?', 'who' => '', 'why' => 'Reminder not sent: ' . $e->getMessage()];
         }
     }
-    $out = array_merge($out, arf_follow_replies($conn, $cid, $userId ?: (int)arf_setting($conn, $cid, 'auto_by'), false, $rep));
+    $actor = $userId ?: (int)arf_setting($conn, $cid, 'auto_by');
+    // Contracts queued by an earlier run go out first; a contract queued by this run waits for the next one (the report shows it).
+    $out = array_merge($out, arf_send_queued($conn, $cid, $actor, $rep));
+    $out = array_merge($out, arf_follow_replies($conn, $cid, $actor, false, $rep));
     return $out ?: ['Nothing to do today.'];
 }
 
@@ -620,8 +627,8 @@ function arf_intent_badge(?string $intent): string
 /**
  * The day after a guest replies (the daily run): Reem reads the reply and the next step happens by itself, for the ticked,
  * not-paused tenants only. Everything is sent through the Gmail API from ars.holidayhomes@gmail.com.
- *   wants to renew -> the renewal contract email with the PDF is sent (rent and dates as booked; the end date the guest
- *                     asked for, if they gave one); the case opens in Reem
+ *   wants to renew -> the renewal contract is QUEUED for the next run, and today's report shows its rent and dates; the next run
+ *                     sends it through the Gmail API (rent and dates as booked; the end date the guest asked for, if any)
  *   negotiating    -> automatic emails for that tenant are paused; staff take over
  *   leaving        -> the case opens in Reem; staff confirm with "Not renewing"
  *   unclear        -> nothing; staff read the thread
@@ -667,13 +674,12 @@ function arf_follow_replies(PDO $conn, int $cid, int $actor, bool $dry, ?array &
                 }
                 $over = arf_contract_input($over);
                 if ($dry) {
-                    $out[] = $unit . ': wants to renew, would send the contract (' . $over['start'] . ' to ' . $over['end'] . ').';
+                    $out[] = $unit . ': wants to renew, would queue the contract (' . $over['start'] . ' to ' . $over['end'] . ').';
                     continue;
                 }
-                $out[] = $unit . ': wants to renew. ' . arf_dispatch($conn, $cid, $b, 'contract', true, $actor, $over);
-                $rep['sent'][] = ['What' => 'Renewal contract (' . $over['start'] . ' to ' . $over['end'] . ')', 'unit' => $b['unit_number'], 'who' => $who, 'to' => $b['email'],
-                    'why' => arf_ends_text($b['check_out']) . '. The tenant replied that they want to renew: ' . $rd['summary']];
-                $out[] = arf_open_reem_case($conn, $actor, $bid);
+                $due = date('Y-m-d', strtotime('+1 day'));
+                $conn->prepare('UPDATE ars_renewal_case SET queued_for = ?, queued_contract = ? WHERE id = ?')->execute([$due, json_encode($over), $c['id']]);
+                $out[] = $unit . ': wants to renew. The contract is queued for the next run (' . $due . ').';
             } elseif ($rd['intent'] === 'negotiating') {
                 $out[] = $unit . ': negotiating, ' . ($dry ? 'would pause' : 'automatic emails paused') . '. Staff take over.';
                 $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Negotiating: ' . $rd['summary'] . ' (automatic emails paused; reply from Gmail)'];
@@ -752,7 +758,8 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
     $sent = $rep['sent'] ?? [];
     $review = $rep['review'] ?? [];
     $tomorrow = arf_due_tomorrow($conn, $cid);
-    $subject = 'ARS renewals report, ' . date('j M Y') . ': ' . ($sent ? count($sent) . ' sent' : 'nothing sent') . ($review ? ', ' . count($review) . ' to review' : '');
+    $queuedN = count(arf_queued($conn, $cid));
+    $subject = 'ARS renewals report, ' . date('j M Y') . ': ' . ($sent ? count($sent) . ' sent' : 'nothing sent') . ($queuedN ? ', ' . $queuedN . ' contract' . ($queuedN === 1 ? '' : 's') . ' queued' : '') . ($review ? ', ' . count($review) . ' to review' : '');
     $row = static fn(string $a, string $b, string $c, string $d = '') => '<tr style="vertical-align:top"><td style="padding:3px 10px 3px 0"><b>' . $a . '</b></td><td style="padding:3px 10px 3px 0">' . $b . '</td><td style="padding:3px 10px 3px 0;color:#555">' . $c . '</td><td style="padding:3px 0">' . $d . '</td></tr>';
     $html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222"><p>ARS renewals: report of today\'s run (' . $h($date) . ').</p>';
     if (($rep['stopped'] ?? '') !== '') {
@@ -767,6 +774,19 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
         $html .= '</table>';
     } else {
         $html .= '<p>Nothing was sent today.</p>';
+    }
+    $queued = arf_queued($conn, $cid);
+    $html .= '<h3 style="margin:14px 0 4px">Contracts to be sent at the next run</h3>';
+    if ($queued) {
+        $html .= '<table>';
+        foreach ($queued as $q) {
+            $o = (array)json_decode((string)$q['queued_contract'], true);
+            $html .= $row('Renewal contract', 'Unit ' . $h($q['unit_number']) . ', ' . $h(trim($q['first_name'] . ' ' . $q['last_name'])) . ' (' . $h($q['email']) . ')',
+                $h(arf_ends_text($q['check_out'])), 'Rent AED ' . $h($o['rent'] ?? '') . ($o['deposit'] ?? '' ? ', deposit AED ' . $h($o['deposit']) : '') . ', ' . $h($o['start'] ?? '') . ' to ' . $h($o['end'] ?? '') . '. Goes out ' . $h(date('D j M', strtotime((string)$q['queued_for']))) . ' at 09:00.');
+        }
+        $html .= '</table><p style="color:#555;margin:4px 0">To stop one: untick the tenant, press Negotiating, or click Not renewing on the page.</p>';
+    } else {
+        $html .= '<p>No contract is waiting.</p>';
     }
     $html .= '<h3 style="margin:14px 0 4px">Needs your review</h3>';
     if ($review) {
@@ -791,4 +811,45 @@ function arf_report_build(PDO $conn, int $cid, array $rep): array
     $html .= '<p style="margin-top:16px">To review, open <a href="' . ARF_PAGE_URL . '">ARS &rarr; Settings &rarr; Renewals by Gmail</a> (Show thread, Negotiating, Tenant said yes, Not renewing).</p>'
         . '<p style="color:#888;font-size:12px">Sent automatically after each run. Replies to tenants are never sent from this report.</p></div>';
     return [$subject, $html];
+}
+
+/** The contracts queued by an earlier run, due today or before: sent now, through the Gmail API, as queued. */
+function arf_send_queued(PDO $conn, int $cid, int $actor, array &$rep): array
+{
+    arf_ensure($conn);
+    $st = $conn->prepare("SELECT c.id, c.booking_id, c.queued_contract FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id
+        WHERE c.company_id = ? AND c.queued_for IS NOT NULL AND c.queued_for <= CURDATE() AND c.queued_contract IS NOT NULL
+          AND c.stage IN ('first_sent','reminded')" . arf_scope_sql($conn, $cid));
+    $st->execute([$cid]);
+    $out = [];
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $c) {
+        $bid = (int)$c['booking_id'];
+        $b = arf_booking($conn, $cid, $bid);
+        $unit = 'Unit ' . ($b['unit_number'] ?? $bid);
+        try {
+            $over = arf_contract_input((array)json_decode((string)$c['queued_contract'], true));
+            $out[] = $unit . ': ' . arf_dispatch($conn, $cid, $b, 'contract', true, $actor ?: null, $over);
+            $conn->prepare('UPDATE ars_renewal_case SET queued_for = NULL, queued_contract = NULL WHERE id = ?')->execute([$c['id']]);
+            $rep['sent'][] = ['What' => 'Renewal contract (' . $over['start'] . ' to ' . $over['end'] . ')', 'unit' => $b['unit_number'], 'who' => trim($b['first_name'] . ' ' . $b['last_name']), 'to' => $b['email'],
+                'why' => arf_ends_text($b['check_out']) . '. The tenant replied that they want to renew; the contract was listed in the previous report.'];
+            if ($actor > 0) {
+                $out[] = arf_open_reem_case($conn, $actor, $bid);
+            }
+        } catch (Throwable $e) {
+            $out[] = $unit . ': queued contract not sent (' . $e->getMessage() . ').';
+            $rep['review'][] = ['unit' => $b['unit_number'] ?? '', 'who' => trim(($b['first_name'] ?? '') . ' ' . ($b['last_name'] ?? '')), 'ends' => arf_ends_text($b['check_out'] ?? null), 'why' => 'Queued contract not sent: ' . $e->getMessage()];
+        }
+    }
+    return $out;
+}
+
+/** Contracts waiting for the next run (shown in the report and on the page). */
+function arf_queued(PDO $conn, int $cid): array
+{
+    arf_ensure($conn);
+    $st = $conn->prepare("SELECT c.queued_for, c.queued_contract, b.check_out, g.first_name, g.last_name, g.email, u.unit_number
+        FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
+        WHERE c.company_id = ? AND c.queued_for IS NOT NULL AND c.queued_contract IS NOT NULL AND c.stage IN ('first_sent','reminded')" . arf_scope_sql($conn, $cid) . ' ORDER BY c.queued_for, u.unit_number');
+    $st->execute([$cid]);
+    return $st->fetchAll(PDO::FETCH_ASSOC);
 }

@@ -159,7 +159,7 @@ $cases = $cases->fetchAll(PDO::FETCH_ASSOC);
 $upcoming = arf_upcoming($conn, $cid, 5);
 $picked = array_flip(arf_selected($conn, $cid));
 $stays = $conn->prepare("SELECT b.id AS booking_id, b.unit_id, u.unit_number, b.check_in, b.check_out, b.total_amount, b.deposit_amount, g.first_name, g.last_name, g.email,
-        c.id AS case_id, c.thread_id, c.stage, c.first_at, c.replied_at, c.contract_at, c.reply_intent
+        c.id AS case_id, c.thread_id, c.stage, c.first_at, c.replied_at, c.contract_at, c.reply_intent, c.queued_for, c.queued_contract
     FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
     LEFT JOIN ars_renewal_case c ON c.booking_id = b.id
     WHERE b.company_id = ? AND b.status IN ('confirmed','checked_in') AND b.check_out >= CURDATE()
@@ -250,7 +250,7 @@ ars_shell_begin([
 </div>
 
 <div class="card mb-3"><div class="card-body p-3 d-flex flex-wrap align-items-center gap-4">
-<form method="post" onsubmit="return confirm('<?= $set['auto_on'] === '1' ? 'Turn automatic OFF? Nothing will be sent by itself.' : 'Turn automatic ON? The ticked tenants will really be emailed by Gmail at the next 09:00 run.' ?>');"><?= csrf_field() ?><input type="hidden" name="do" value="toggle">
+<form method="post" onsubmit="return confirm('<?= $set['auto_on'] === '1' ? 'Turn automatic OFF? Nothing will be sent by itself.' : 'Turn automatic ON? At each 09:00 run the ticked tenants will really be emailed by Gmail: the 1st email, the reminder, and the renewal contract (listed in the report the day before) after a tenant replies that they want to renew.' ?>');"><?= csrf_field() ?><input type="hidden" name="do" value="toggle">
     <button class="btn btn-<?= $set['auto_on'] === '1' ? 'success' : 'outline-secondary' ?> fw-semibold px-4">Automatic: <?= $set['auto_on'] === '1' ? 'ON' : 'OFF' ?></button></form>
 <form method="post" class="d-flex flex-wrap align-items-center gap-4"><?= csrf_field() ?><input type="hidden" name="do" value="settings">
     <label class="small d-flex align-items-center gap-2 mb-0">1st email <input type="number" name="days_before" value="<?= (int)$set['days_before'] ?>" class="form-control form-control-sm" style="width:70px" min="1" max="60"> days before check-out</label>
@@ -315,6 +315,10 @@ ars_shell_begin([
                 }
                 if ($st['replied_at'] && in_array($stg, ['first_sent', 'reminded'], true)) {
                     $lines[] = '<span class="badge bg-info text-dark">Tenant replied ' . $dm($st['replied_at']) . '</span> ' . arf_intent_badge($st['reply_intent'] ?? null) . ' <span class="small text-muted">waiting for you</span>';
+                    if (!empty($st['queued_for']) && !empty($st['queued_contract'])) {
+                        $qo = (array)json_decode((string)$st['queued_contract'], true);
+                        $lines[] = '<span class="badge bg-warning text-dark">Contract queued</span> <span class="small">goes out ' . date('D j M', strtotime((string)$st['queued_for'])) . ' 09:00 (rent ' . h($qo['rent'] ?? '') . ', ' . h($qo['start'] ?? '') . ' to ' . h($qo['end'] ?? '') . '). Untick, Negotiating or Not renewing stops it.</span>';
+                    }
                 }
                 if ($isPaused) {
                     $lines[] = '<span class="badge bg-warning text-dark">Negotiating: automatic emails paused</span>';
@@ -386,7 +390,7 @@ document.getElementById('stayFilter').addEventListener('input', function () {
     });
 });</script>
 <div class="d-flex gap-2 mt-3">
-    <form method="post" onsubmit="return confirm('Run now for the ticked tenants? They will really be emailed.');"><?= csrf_field() ?><input type="hidden" name="do" value="run"><button class="btn btn-outline-primary btn-sm">Run now for the ticked tenants</button></form>
+    <form method="post" onsubmit="return confirm('Run now for the ticked tenants? They will really be emailed (1st email, reminder, and any contract already queued for today). New renewal replies are read and their contracts queued for the next run.');"><?= csrf_field() ?><input type="hidden" name="do" value="run"><button class="btn btn-outline-primary btn-sm">Run now for the ticked tenants</button></form>
 </div>
 <div class="mt-3"><button type="button" class="btn btn-sm btn-link px-0" data-bs-toggle="collapse" data-bs-target="#wording">Edit the email wording</button>
 <div class="collapse" id="wording"><form method="post" class="card card-body p-3 mt-2"><?= csrf_field() ?><input type="hidden" name="do" value="wording">
