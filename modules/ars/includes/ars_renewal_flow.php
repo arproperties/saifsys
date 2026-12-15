@@ -55,6 +55,11 @@ function arf_ensure(PDO $conn): void
     if (!$conn->query("SHOW COLUMNS FROM ars_renewal_case LIKE 'replied_at'")->fetch()) {
         $conn->exec('ALTER TABLE ars_renewal_case ADD COLUMN replied_at DATETIME NULL, ADD COLUMN thread_id VARCHAR(100) NULL');
     }
+    // Reem's reading of the guest's latest reply (kept so each reply is read once).
+    if (!$conn->query("SHOW COLUMNS FROM ars_renewal_case LIKE 'reply_intent'")->fetch()) {
+        $conn->exec('ALTER TABLE ars_renewal_case ADD COLUMN reply_intent VARCHAR(20) NULL, ADD COLUMN reply_summary VARCHAR(255) NULL,
+            ADD COLUMN reply_suggestion TEXT NULL, ADD COLUMN reply_new_end DATE NULL, ADD COLUMN reply_msg_at INT NULL');
+    }
 }
 
 const ARF_DEFAULTS = ['auto_on' => '0', 'days_before' => '10', 'reminder_days' => '5', 'last_run_at' => '', 'last_run_note' => ''];
@@ -396,6 +401,52 @@ function arf_open_reem_case(PDO $conn, int $userId, int $bookingId): string
     }
 }
 
+/**
+ * Reem reads the guest's latest reply and suggests an answer. Reem only returns text: nothing is sent from Reem, and nothing
+ * is sent from here either; staff decide and send through the Gmail flow. Read once per reply, then kept on the case.
+ * $messages is the Gmail thread (agm_thread_messages). Returns the reading, or null when there is no guest reply.
+ * Throws with a sentence fit to show when Reem cannot read it.
+ */
+function arf_read_reply(PDO $conn, int $cid, int $userId, int $bookingId, array $messages): ?array
+{
+    arf_ensure($conn);
+    $guest = null;
+    $ours = '';
+    foreach ($messages as $m) {
+        if (stripos((string)$m['from'], AGM_FROM) !== false) {
+            $ours = (string)$m['text'];
+        } else {
+            $guest = $m;
+        }
+    }
+    if (!$guest || trim((string)$guest['text']) === '') {
+        return null;
+    }
+    $st = $conn->prepare('SELECT id, reply_intent, reply_summary, reply_suggestion, reply_new_end, reply_msg_at FROM ars_renewal_case WHERE booking_id = ? AND company_id = ?');
+    $st->execute([$bookingId, $cid]);
+    $c = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$c) {
+        return null;
+    }
+    if ($c['reply_intent'] && (int)$c['reply_msg_at'] === (int)$guest['at']) {
+        return ['intent' => $c['reply_intent'], 'summary' => (string)$c['reply_summary'], 'suggestion' => (string)$c['reply_suggestion'], 'new_end' => (string)$c['reply_new_end']];
+    }
+    require_once __DIR__ . '/ars_renewal_agent.php';
+    $b = arf_booking($conn, $cid, $bookingId);
+    if (!$b) {
+        return null;
+    }
+    $r = ara_reem(ara_employee_code($conn, $userId), 'POST', '/read-reply', [
+        'text' => $guest['text'], 'ours' => $ours, 'unit' => (string)($b['unit_number'] ?? ''),
+        'guest' => trim(($b['first_name'] ?? '') . ' ' . ($b['last_name'] ?? '')), 'check_out' => (string)($b['check_out'] ?? ''),
+    ], 60);
+    $intent = in_array($r['intent'] ?? '', ['renew', 'move_out', 'negotiating'], true) ? $r['intent'] : 'unclear';
+    $newEnd = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($r['new_check_out'] ?? '')) ? $r['new_check_out'] : null;
+    $conn->prepare('UPDATE ars_renewal_case SET reply_intent = ?, reply_summary = ?, reply_suggestion = ?, reply_new_end = ?, reply_msg_at = ? WHERE id = ?')
+        ->execute([$intent, mb_substr((string)($r['summary'] ?? ''), 0, 250), (string)($r['suggested_reply'] ?? ''), $newEnd, (int)$guest['at'], $c['id']]);
+    return ['intent' => $intent, 'summary' => (string)($r['summary'] ?? ''), 'suggestion' => (string)($r['suggested_reply'] ?? ''), 'new_end' => (string)$newEnd];
+}
+
 function arf_set_stage(PDO $conn, int $caseId, int $cid, string $stage): void
 {
     $col = ['renew' => 'renew_at', 'signed' => 'signed_at', 'paid' => 'paid_at', 'declined' => 'declined_at'][$stage] ?? null;
@@ -530,4 +581,14 @@ function arf_run_inner(PDO $conn, int $cid, bool $force, ?int $userId): array
         }
     }
     return $out ?: ['Nothing to do today.'];
+}
+
+/** The label and colour for Reem's reading of a reply. */
+function arf_intent_badge(?string $intent): string
+{
+    $m = ['renew' => ['Wants to renew', 'success'], 'move_out' => ['Leaving', 'secondary'], 'negotiating' => ['Negotiating', 'warning text-dark'], 'unclear' => ['Unclear', 'dark']];
+    if (!$intent || !isset($m[$intent])) {
+        return '';
+    }
+    return '<span class="badge bg-' . $m[$intent][1] . '" title="Reem\'s reading of the reply">' . $m[$intent][0] . '</span>';
 }

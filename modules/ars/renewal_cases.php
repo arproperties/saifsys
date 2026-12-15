@@ -156,7 +156,7 @@ $cases = $cases->fetchAll(PDO::FETCH_ASSOC);
 $upcoming = arf_upcoming($conn, $cid, 5);
 $picked = array_flip(arf_selected($conn, $cid));
 $stays = $conn->prepare("SELECT b.id AS booking_id, b.unit_id, u.unit_number, b.check_in, b.check_out, b.total_amount, b.deposit_amount, g.first_name, g.last_name, g.email,
-        c.id AS case_id, c.thread_id, c.stage, c.first_at, c.replied_at, c.contract_at
+        c.id AS case_id, c.thread_id, c.stage, c.first_at, c.replied_at, c.contract_at, c.reply_intent
     FROM ars_bookings b LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
     LEFT JOIN ars_renewal_case c ON c.booking_id = b.id
     WHERE b.company_id = ? AND b.status IN ('confirmed','checked_in') AND b.check_out >= CURDATE()
@@ -311,7 +311,7 @@ ars_shell_begin([
                     $lines[] = '<span class="badge bg-secondary">Not renewing</span>';
                 }
                 if ($st['replied_at'] && in_array($stg, ['first_sent', 'reminded'], true)) {
-                    $lines[] = '<span class="badge bg-info text-dark">Tenant replied ' . $dm($st['replied_at']) . '</span> <span class="small text-muted">waiting for you</span>';
+                    $lines[] = '<span class="badge bg-info text-dark">Tenant replied ' . $dm($st['replied_at']) . '</span> ' . arf_intent_badge($st['reply_intent'] ?? null) . ' <span class="small text-muted">waiting for you</span>';
                 }
                 if ($isPaused) {
                     $lines[] = '<span class="badge bg-warning text-dark">Negotiating: automatic emails paused</span>';
