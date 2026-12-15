@@ -671,26 +671,26 @@ function arf_follow_replies(PDO $conn, int $cid, int $actor, bool $dry, ?array &
                 $out[] = $unit . ': wants to renew. The contract is queued for the next run (' . $due . ').';
             } elseif ($rd['intent'] === 'negotiating') {
                 $out[] = $unit . ': negotiating, ' . ($dry ? 'would pause' : 'automatic emails paused') . '. Staff take over.';
-                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Negotiating: ' . $rd['summary'] . ' (automatic emails paused; reply from Gmail)'];
+                $rep['review'][] = ['bid' => $bid, 'unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Negotiating: ' . $rd['summary'] . ' (automatic emails paused; reply from Gmail)'];
                 if (!$dry) {
                     arf_set_pause($conn, $cid, $bid, true);
                 }
             } elseif ($rd['intent'] === 'move_out') {
                 $out[] = $unit . ': leaving, ' . ($dry ? 'would open' : 'opened') . ' in Reem. Staff confirm with "Not renewing".';
-                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Leaving: ' . $rd['summary'] . ' (click "Not renewing" to confirm)'];
+                $rep['review'][] = ['bid' => $bid, 'unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Leaving: ' . $rd['summary'] . ' (click "Not renewing" to confirm)'];
                 if (!$dry) {
                     arf_open_reem_case($conn, $actor, $bid);
                 }
             } else {
                 $out[] = $unit . ': the reply is unclear. Staff please read the thread.';
-                $rep['review'][] = ['unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Unclear reply: ' . $rd['summary'] . ' (read the thread)'];
+                $rep['review'][] = ['bid' => $bid, 'unit' => $b['unit_number'], 'who' => $who, 'ends' => arf_ends_text($b['check_out']), 'why' => 'Unclear reply: ' . $rd['summary'] . ' (read the thread)'];
             }
             if (!$dry) {
                 $conn->prepare('UPDATE ars_renewal_case SET reply_acted = reply_msg_at WHERE id = ?')->execute([$c['id']]);
             }
         } catch (Throwable $e) {
             $out[] = $unit . ': reply not handled (' . $e->getMessage() . ').';
-            $rep['review'][] = ['unit' => $b['unit_number'] ?? '', 'who' => $who, 'why' => 'Reply not handled: ' . $e->getMessage()];
+            $rep['review'][] = ['bid' => $bid, 'unit' => $b['unit_number'] ?? '', 'who' => $who, 'why' => 'Reply not handled: ' . $e->getMessage()];
         }
     }
     return $out;
@@ -749,6 +749,40 @@ function arf_plan_tomorrow(PDO $conn, int $cid): array
 }
 
 /**
+ * Everything that still waits for a person from earlier days, so a negotiation cannot be forgotten: tenants paused as
+ * negotiating, and replies read as leaving or unclear that nobody has dealt with. $skip = booking ids already listed today.
+ */
+function arf_open_items(PDO $conn, int $cid, array $skip = []): array
+{
+    arf_ensure($conn);
+    $items = [];
+    $name = static fn(array $r) => trim(($r['first_name'] ?? '') . ' ' . ($r['last_name'] ?? ''));
+    $q = $conn->prepare("SELECT p.booking_id, UNIX_TIMESTAMP(p.created_at) AS since, b.check_out, g.first_name, g.last_name, u.unit_number, c.reply_summary
+        FROM ars_renewal_pause p JOIN ars_bookings b ON b.id = p.booking_id AND b.status IN ('confirmed','checked_in') AND b.check_out >= CURDATE()
+        LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id LEFT JOIN ars_renewal_case c ON c.booking_id = b.id
+        WHERE p.company_id = ? AND (c.id IS NULL OR c.stage IN ('first_sent','reminded'))");
+    $q->execute([$cid]);
+    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $items[(int)$r['booking_id']] = ['unit' => $r['unit_number'], 'who' => $name($r), 'ends' => arf_ends_text($r['check_out']), 'since' => (int)$r['since'],
+            'why' => 'Negotiating, automatic emails paused' . ($r['reply_summary'] ? ': ' . $r['reply_summary'] : '') . '.'];
+    }
+    $q = $conn->prepare("SELECT c.booking_id, c.reply_intent, c.reply_summary, c.reply_msg_at, b.check_out, g.first_name, g.last_name, u.unit_number
+        FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id AND b.status IN ('confirmed','checked_in') AND b.check_out >= CURDATE()
+        LEFT JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
+        WHERE c.company_id = ? AND c.stage IN ('first_sent','reminded') AND c.reply_acted IS NOT NULL AND c.reply_intent IN ('move_out','unclear')");
+    $q->execute([$cid]);
+    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $items[(int)$r['booking_id']] ??= ['unit' => $r['unit_number'], 'who' => $name($r), 'ends' => arf_ends_text($r['check_out']), 'since' => (int)$r['reply_msg_at'],
+            'why' => ($r['reply_intent'] === 'move_out' ? 'Leaving: click "Not renewing" to confirm' : 'Unclear reply: read the thread') . ($r['reply_summary'] ? ' (' . $r['reply_summary'] . ')' : '') . '.'];
+    }
+    foreach ($skip as $bid) {
+        unset($items[(int)$bid]);
+    }
+    uasort($items, static fn($a, $b) => $a['since'] <=> $b['since']);
+    return array_values($items);
+}
+
+/**
  * The 5 pm report for tomorrow's 09:00 run: what today's run did, what tomorrow's run will send (so it can be stopped),
  * what needs a person. Returns [subject, html]. Reads only; sends nothing.
  */
@@ -761,10 +795,11 @@ function arf_report_build(PDO $conn, int $cid): array
     $sent = $rep['sent'] ?? [];
     $review = $rep['review'] ?? [];
     $plan = arf_plan_tomorrow($conn, $cid);
+    $openN = count(arf_open_items($conn, $cid, array_filter(array_column($review, 'bid'))));
     $nSend = count($plan['first']) + count($plan['reminder']) + count($plan['contract']);
     $tom = date('D j M', strtotime('+1 day'));
     $subject = 'ARS renewals, tomorrow\'s 09:00 run (' . $tom . '): ' . ($nSend ? $nSend . ' to send' : 'nothing to send')
-        . ($plan['read'] ? ', ' . count($plan['read']) . ' repl' . (count($plan['read']) === 1 ? 'y' : 'ies') . ' to read' : '') . ($review ? ', ' . count($review) . ' to review' : '');
+        . ($plan['read'] ? ', ' . count($plan['read']) . ' repl' . (count($plan['read']) === 1 ? 'y' : 'ies') . ' to read' : '') . ($review ? ', ' . count($review) . ' to review' : '') . ($openN ? ', ' . $openN . ' still waiting' : '');
     $row = static fn(string $a, string $b, string $c, string $d = '') => '<tr style="vertical-align:top"><td style="padding:3px 10px 3px 0"><b>' . $a . '</b></td><td style="padding:3px 10px 3px 0">' . $b . '</td><td style="padding:3px 10px 3px 0;color:#555">' . $c . '</td><td style="padding:3px 0">' . $d . '</td></tr>';
     $head = static fn(string $t) => '<h3 style="margin:14px 0 4px">' . $t . '</h3>';
     $who = static fn(array $r) => trim(($r['first_name'] ?? '') . ' ' . ($r['last_name'] ?? ''));
@@ -824,6 +859,18 @@ function arf_report_build(PDO $conn, int $cid): array
         $html .= '</table>';
     } else {
         $html .= '<p>Nothing to review.</p>';
+    }
+    $open = arf_open_items($conn, $cid, array_filter(array_column($review, 'bid')));
+    $html .= $head('Still waiting for you (from earlier days)');
+    if ($open) {
+        $html .= '<table>';
+        foreach ($open as $x) {
+            $days = $x['since'] ? max(0, (int)floor((time() - $x['since']) / 86400)) : 0;
+            $html .= $row('Unit ' . $h($x['unit']), $h($x['who']), $h($x['ends']), $h($x['why']) . ($x['since'] ? ' <span style="color:#b45309">Waiting ' . $days . ' day' . ($days === 1 ? '' : 's') . ' (since ' . $h(arf_agreed_on($x['since'])) . ').</span>' : ''));
+        }
+        $html .= '</table>';
+    } else {
+        $html .= '<p>Nothing is waiting from earlier days.</p>';
     }
     $html .= '<p style="margin-top:16px">To review, open <a href="' . ARF_PAGE_URL . '">ARS &rarr; Settings &rarr; Renewals by Gmail</a> (Show thread, Negotiating, Tenant said yes, Not renewing).</p>'
         . '<p style="color:#888;font-size:12px">Sent automatically at 5 pm. Replies to tenants are never sent from this report.</p></div>';
