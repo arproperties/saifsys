@@ -60,9 +60,12 @@ function arf_ensure(PDO $conn): void
         $conn->exec('ALTER TABLE ars_renewal_case ADD COLUMN reply_intent VARCHAR(20) NULL, ADD COLUMN reply_summary VARCHAR(255) NULL,
             ADD COLUMN reply_suggestion TEXT NULL, ADD COLUMN reply_new_end DATE NULL, ADD COLUMN reply_msg_at INT NULL');
     }
+    if (!$conn->query("SHOW COLUMNS FROM ars_renewal_case LIKE 'reply_acted'")->fetch()) {
+        $conn->exec('ALTER TABLE ars_renewal_case ADD COLUMN reply_acted INT NULL');
+    }
 }
 
-const ARF_DEFAULTS = ['auto_on' => '0', 'days_before' => '10', 'reminder_days' => '5', 'last_run_at' => '', 'last_run_note' => ''];
+const ARF_DEFAULTS = ['auto_on' => '0', 'auto_by' => '', 'days_before' => '10', 'reminder_days' => '5', 'last_run_at' => '', 'last_run_note' => ''];
 
 function arf_setting(PDO $conn, int $cid, string $name): string
 {
@@ -580,6 +583,7 @@ function arf_run_inner(PDO $conn, int $cid, bool $force, ?int $userId): array
             $out[] = 'Reminder skipped: ' . $e->getMessage();
         }
     }
+    $out = array_merge($out, arf_follow_replies($conn, $cid, $userId ?: (int)arf_setting($conn, $cid, 'auto_by'), false));
     return $out ?: ['Nothing to do today.'];
 }
 
@@ -591,4 +595,79 @@ function arf_intent_badge(?string $intent): string
         return '';
     }
     return '<span class="badge bg-' . $m[$intent][1] . '" title="Reem\'s reading of the reply">' . $m[$intent][0] . '</span>';
+}
+
+/**
+ * The day after a guest replies (the daily run): Reem reads the reply and the next step happens by itself, for the ticked,
+ * not-paused tenants only. Everything is sent through the Gmail API from ars.holidayhomes@gmail.com.
+ *   wants to renew -> the renewal contract email with the PDF is sent (rent and dates as booked; the end date the guest
+ *                     asked for, if they gave one); the case opens in Reem
+ *   negotiating    -> automatic emails for that tenant are paused; staff take over
+ *   leaving        -> the case opens in Reem; staff confirm with "Not renewing"
+ *   unclear        -> nothing; staff read the thread
+ * Each reply is acted on once. $dry only reports what it would do. Returns lines for the screen or the cron log.
+ */
+function arf_follow_replies(PDO $conn, int $cid, int $actor, bool $dry): array
+{
+    arf_ensure($conn);
+    $st = $conn->prepare("SELECT c.id, c.booking_id, c.thread_id, c.reply_acted, c.reply_msg_at FROM ars_renewal_case c JOIN ars_bookings b ON b.id = c.booking_id
+        WHERE c.company_id = ? AND c.stage IN ('first_sent','reminded') AND c.replied_at IS NOT NULL AND c.thread_id IS NOT NULL" . arf_scope_sql($conn, $cid));
+    $st->execute([$cid]);
+    $cases = $st->fetchAll(PDO::FETCH_ASSOC);
+    if (!$cases) {
+        return [];
+    }
+    if ($actor <= 0) {
+        return ['Replies were not read: turn Automatic ON from your own login so Reem knows who is asking.'];
+    }
+    $out = [];
+    foreach ($cases as $c) {
+        $bid = (int)$c['booking_id'];
+        $b = arf_booking($conn, $cid, $bid);
+        $unit = 'Unit ' . ($b['unit_number'] ?? $bid);
+        try {
+            $msgs = agm_thread_messages((string)$c['thread_id']);
+            $rd = arf_read_reply($conn, $cid, $actor, $bid, $msgs);
+            if (!$rd) {
+                continue;
+            }
+            $now = $conn->prepare('SELECT reply_msg_at, reply_acted FROM ars_renewal_case WHERE id = ?');
+            $now->execute([$c['id']]);
+            $row = $now->fetch(PDO::FETCH_ASSOC);
+            if ((int)$row['reply_acted'] === (int)$row['reply_msg_at']) {
+                continue; // this reply was already acted on
+            }
+            if ($rd['intent'] === 'renew') {
+                $over = arf_contract_defaults($b);
+                if ($rd['new_end'] !== '' && $rd['new_end'] > $over['start']) {
+                    $over['end'] = $rd['new_end'];
+                }
+                $over = arf_contract_input($over);
+                if ($dry) {
+                    $out[] = $unit . ': wants to renew, would send the contract (' . $over['start'] . ' to ' . $over['end'] . ').';
+                    continue;
+                }
+                $out[] = $unit . ': wants to renew. ' . arf_dispatch($conn, $cid, $b, 'contract', true, $actor, $over);
+                $out[] = arf_open_reem_case($conn, $actor, $bid);
+            } elseif ($rd['intent'] === 'negotiating') {
+                $out[] = $unit . ': negotiating, ' . ($dry ? 'would pause' : 'automatic emails paused') . '. Staff take over.';
+                if (!$dry) {
+                    arf_set_pause($conn, $cid, $bid, true);
+                }
+            } elseif ($rd['intent'] === 'move_out') {
+                $out[] = $unit . ': leaving, ' . ($dry ? 'would open' : 'opened') . ' in Reem. Staff confirm with "Not renewing".';
+                if (!$dry) {
+                    arf_open_reem_case($conn, $actor, $bid);
+                }
+            } else {
+                $out[] = $unit . ': the reply is unclear. Staff please read the thread.';
+            }
+            if (!$dry) {
+                $conn->prepare('UPDATE ars_renewal_case SET reply_acted = reply_msg_at WHERE id = ?')->execute([$c['id']]);
+            }
+        } catch (Throwable $e) {
+            $out[] = $unit . ': reply not handled (' . $e->getMessage() . ').';
+        }
+    }
+    return $out;
 }

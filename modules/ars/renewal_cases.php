@@ -73,6 +73,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($do === 'toggle') {
             $on = arf_setting($conn, $cid, 'auto_on') !== '1';
             arf_set_setting($conn, $cid, 'auto_on', $on ? '1' : '0');
+            if ($on) {
+                arf_set_setting($conn, $cid, 'auto_by', (string)$userId); // whose Reem login reads the replies when the cron runs
+            }
             $notes[] = $on ? 'Automatic is ON: the ticked tenants get their emails by themselves.' : 'Automatic is OFF: nothing is sent by itself.';
         } elseif ($do === 'auto') {
             arf_save_selected($conn, $cid, (array)($_POST['bookings'] ?? []));
