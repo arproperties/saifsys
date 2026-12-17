@@ -65,15 +65,73 @@ function ars_ensure_payment_plan_instalment_table(PDO $conn): void {
                 due_date   DATE NULL DEFAULT NULL,
                 amount     DECIMAL(12,2) NULL DEFAULT NULL,
                 status     VARCHAR(12) NULL DEFAULT NULL,
+                method     VARCHAR(20) NULL DEFAULT NULL,
+                notes      VARCHAR(500) NULL DEFAULT NULL,
                 updated_by INT NULL DEFAULT NULL,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (id),
                 UNIQUE KEY uq_plan_instalment (booking_id, company_id, seq)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         ");
+        // Tables made before the method and notes columns existed.
+        foreach (['method' => 'VARCHAR(20) NULL DEFAULT NULL', 'notes' => 'VARCHAR(500) NULL DEFAULT NULL'] as $col => $def) {
+            $has = $conn->query("SHOW COLUMNS FROM ars_booking_payment_plan_instalments LIKE '" . $col . "'")->fetch();
+            if (!$has) {
+                $conn->exec('ALTER TABLE ars_booking_payment_plan_instalments ADD COLUMN ' . $col . ' ' . $def);
+            }
+        }
     } catch (Throwable $e) {
         error_log('ARS payment plan instalment table: ' . $e->getMessage());
     }
+}
+
+/** How a month is paid: what the office writes in the Method column of the plan. */
+function ars_payment_plan_methods(): array {
+    return ['cash' => 'Cash', 'cheque' => 'Cheque', 'bank_transfer' => 'Bank transfer', 'card' => 'Card', 'online' => 'Online', 'other' => 'Other'];
+}
+
+/** @return array<int,array{method:?string,notes:?string}> keyed by seq */
+function ars_payment_plan_meta_get(PDO $conn, int $companyId, int $bookingId): array {
+    ars_ensure_payment_plan_instalment_table($conn);
+    $out = [];
+    try {
+        $st = $conn->prepare("SELECT seq, method, notes FROM ars_booking_payment_plan_instalments WHERE booking_id = ? AND company_id = ?");
+        $st->execute([$bookingId, $companyId]);
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $out[(int)$row['seq']] = [
+                'method' => ($row['method'] ?? '') !== '' ? (string)$row['method'] : null,
+                'notes' => ($row['notes'] ?? '') !== '' ? (string)$row['notes'] : null,
+            ];
+        }
+    } catch (Throwable $e) {
+        error_log('ARS payment plan meta: ' . $e->getMessage());
+    }
+    return $out;
+}
+
+/** Save the method and notes of one month. Never touches the pinned date, amount or status. */
+function ars_payment_plan_meta_save(PDO $conn, int $companyId, int $bookingId, int $seq, ?string $method, ?string $notes, int $userId): array {
+    if ($seq < 0) {
+        return ['success' => false, 'error' => 'Month not found on this plan.'];
+    }
+    if ($method !== null && $method !== '' && !isset(ars_payment_plan_methods()[$method])) {
+        return ['success' => false, 'error' => 'Unknown payment method.'];
+    }
+    $method = ($method === null || $method === '') ? null : $method;
+    $notes = $notes !== null ? trim($notes) : null;
+    $notes = ($notes === null || $notes === '') ? null : mb_substr($notes, 0, 500);
+    ars_ensure_payment_plan_instalment_table($conn);
+    $conn->prepare("
+        INSERT INTO ars_booking_payment_plan_instalments (booking_id, company_id, seq, method, notes, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, NOW())
+        ON DUPLICATE KEY UPDATE method = VALUES(method), notes = VALUES(notes), updated_by = VALUES(updated_by), updated_at = NOW()
+    ")->execute([$bookingId, $companyId, $seq, $method, $notes, $userId ?: null]);
+    $conn->prepare("
+        DELETE FROM ars_booking_payment_plan_instalments
+        WHERE booking_id = ? AND company_id = ? AND seq = ? AND method IS NULL AND notes IS NULL
+          AND due_date IS NULL AND amount IS NULL AND (status IS NULL OR status = '')
+    ")->execute([$bookingId, $companyId, $seq]);
+    return ['success' => true];
 }
 
 /** The statuses a month can be pinned to. */
@@ -93,6 +151,9 @@ function ars_payment_plan_overrides(PDO $conn, int $companyId, int $bookingId): 
         ");
         $st->execute([$bookingId, $companyId]);
         foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if ($row['due_date'] === null && $row['amount'] === null && ($row['status'] === null || $row['status'] === '')) {
+                continue; // only a method or a note is saved on this month
+            }
             $out[(int)$row['seq']] = [
                 'due_date' => $row['due_date'] !== null ? (string)$row['due_date'] : null,
                 'amount' => $row['amount'] !== null ? (float)$row['amount'] : null,
@@ -127,7 +188,9 @@ function ars_payment_plan_instalment_save(PDO $conn, int $companyId, int $bookin
     }
     ars_ensure_payment_plan_instalment_table($conn);
     if ($dueDate === null && $amount === null && $status === null) {
-        $conn->prepare("DELETE FROM ars_booking_payment_plan_instalments WHERE booking_id = ? AND company_id = ? AND seq = ?")
+        $conn->prepare("UPDATE ars_booking_payment_plan_instalments SET due_date = NULL, amount = NULL, status = NULL WHERE booking_id = ? AND company_id = ? AND seq = ?")
+            ->execute([$bookingId, $companyId, $seq]);
+        $conn->prepare("DELETE FROM ars_booking_payment_plan_instalments WHERE booking_id = ? AND company_id = ? AND seq = ? AND method IS NULL AND notes IS NULL")
             ->execute([$bookingId, $companyId, $seq]);
         return ['success' => true, 'reset' => true];
     }
@@ -391,6 +454,9 @@ function ars_payment_plan_list_context(PDO $conn, int $companyId, array $booking
         ");
         $st->execute($args);
         foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if ($row['due_date'] === null && $row['amount'] === null && ($row['status'] === null || $row['status'] === '')) {
+                continue; // only a method or a note is saved on this month
+            }
             $out[(int)$row['booking_id']]['overrides'][(int)$row['seq']] = [
                 'due_date' => $row['due_date'] !== null ? (string)$row['due_date'] : null,
                 'amount' => $row['amount'] !== null ? (float)$row['amount'] : null,

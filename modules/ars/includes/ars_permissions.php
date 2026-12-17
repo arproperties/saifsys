@@ -9,7 +9,7 @@ require_once dirname(__DIR__, 3) . '/includes/rbac_department.php';
 function ars_core_actions(): array {
     return [
         'confirm', 'cancel', 'void_booking', 'complete',
-        'add_charge', 'record_payment', 'save_payment_plan', 'clear_payment_plan', 'update_payment_plan_instalment', 'delete_payment', 'edit_payment', 'mark_link_paid',
+        'add_charge', 'record_payment', 'save_payment_plan', 'clear_payment_plan', 'update_payment_plan_instalment', 'save_payment_plan_note', 'delete_payment', 'edit_payment', 'mark_link_paid',
         'set_security_deposit', 'receive_deposit', 'refund_deposit', 'settle_deposit',
         'carry_over_deposit', 'undo_deposit_carry_over', 'mark_deposit_duplicate',
         'early_unused_cancel', 'early_unused_keep', 'early_unused_reopen',

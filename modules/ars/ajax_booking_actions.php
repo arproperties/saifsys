@@ -289,104 +289,10 @@ try {
     switch ($action) {
 
         case 'confirm':
-            if ($booking['status'] !== 'pending') {
-                echo json_encode(['success' => false, 'error' => 'Only pending bookings can be confirmed.']);
-                exit;
-            }
-
-            $conn->beginTransaction();
-            try {
-                $lockStmt = $conn->prepare("SELECT * FROM ars_bookings WHERE id = ? AND company_id = ? FOR UPDATE");
-                $lockStmt->execute([$bookingId, $arsCompanyId]);
-                $booking = $lockStmt->fetch(PDO::FETCH_ASSOC) ?: $booking;
-                if ($booking['status'] !== 'pending') {
-                    throw new RuntimeException('Only pending bookings can be confirmed.');
-                }
-
-                $conn->prepare("SELECT id FROM re_units WHERE id = ? FOR UPDATE")->execute([(int)$booking['unit_id']]);
-                $avail = ars_check_availability(
-                    $conn,
-                    (int)$booking['unit_id'],
-                    (string)$booking['check_in'],
-                    (string)$booking['check_out'],
-                    $bookingId
-                );
-                if (empty($avail['available'])) {
-                    $labels = array_map(static fn($c) => $c['label'] ?? 'conflict', $avail['conflicts'] ?? []);
-                    throw new RuntimeException('Unit not available: ' . implode(', ', $labels));
-                }
-
-                // Idempotent: if revenue journal already exists, reuse it (do not double-post).
-                $journalResult = null;
-                if (!empty($booking['journal_id'])) {
-                    $journalResult = [
-                        'success' => true,
-                        'journal_id' => (int) $booking['journal_id'],
-                        'reused' => true,
-                        'error' => null,
-                    ];
-                } else {
-                    require_once __DIR__ . '/includes/ars_accounting.php';
-                    $journalResult = ars_post_booking_revenue($conn, $booking, $userId);
-                    if (empty($journalResult['success'])) {
-                        throw new RuntimeException('Accounting post failed: ' . ($journalResult['error'] ?? 'Unknown error'));
-                    }
-                }
-
-                $conn->prepare("UPDATE ars_bookings SET status = 'confirmed', expires_at = NULL, updated_at = NOW() WHERE id = ? AND company_id = ?")
-                     ->execute([$bookingId, $arsCompanyId]);
-
-                $freshStmt = $conn->prepare("SELECT * FROM ars_bookings WHERE id = ? AND company_id = ?");
-                $freshStmt->execute([$bookingId, $arsCompanyId]);
-                $booking = $freshStmt->fetch(PDO::FETCH_ASSOC) ?: $booking;
-
-                ars_booking_engage_financial_lock(
-                    $conn,
-                    $booking,
-                    'Revenue journal posted on confirm',
-                    $userId,
-                    'invoice_created'
-                );
-
-                $conn->commit();
-            } catch (Throwable $e) {
-                if ($conn->inTransaction()) {
-                    $conn->rollBack();
-                }
-                throw $e;
-            }
-
-            ars_guest_notification_create($conn, [
-                'company_id' => $arsCompanyId,
-                'guest_id' => (int)$booking['guest_id'],
-                'booking_id' => $bookingId,
-                'event_type' => 'booking_confirmed',
-                'title' => 'Booking confirmed',
-                'message' => 'Your booking ' . (string)($booking['booking_number'] ?? ('#' . $bookingId)) . ' has been confirmed.',
-                'cta_route' => '/guest/bookings/' . $bookingId,
-            ]);
-            ars_guest_notification_create($conn, [
-                'company_id' => $arsCompanyId,
-                'guest_id' => (int)$booking['guest_id'],
-                'booking_id' => $bookingId,
-                'event_type' => 'document_available',
-                'title' => 'Booking document available',
-                'message' => 'Your booking confirmation document is now available.',
-                'cta_route' => '/guest/bookings/' . $bookingId,
-                'meta' => ['entity_type' => 'document', 'entity_id' => $bookingId],
-            ]);
-            ars_guest_notifications_schedule_booking_reminders($conn, array_merge($booking, ['id' => $bookingId, 'company_id' => $arsCompanyId]));
-            ars_booking_activity_log($conn, [
-                'company_id' => $arsCompanyId,
-                'booking_id' => $bookingId,
-                'booking_number' => $booking['booking_number'] ?? null,
-                'event_category' => 'operational',
-                'event_type' => 'booking_confirmed',
-                'title' => 'Booking confirmed',
-                'related_journal_id' => $journalResult['journal_id'] ?? null,
-                'status' => 'confirmed',
-                'created_by' => $userId,
-            ]);
+            require_once __DIR__ . '/includes/ars_confirm_booking.php';
+            $confirmed = ars_confirm_booking($conn, $arsCompanyId, $bookingId, $userId);
+            $booking = $confirmed['booking'];
+            $journalResult = $confirmed['journal'];
             $arsAudit('status_change', 'Confirmed booking ' . ($booking['booking_number'] ?? ('#' . $bookingId)));
             echo json_encode(['success' => true, 'journal' => $journalResult]);
             break;
@@ -964,6 +870,40 @@ try {
                 'created_by' => $userId,
             ]);
             echo json_encode(['success' => true, 'reset' => !empty($saved['reset'])]);
+            break;
+        }
+
+        // The method and the note written against one month of the plan. They are only words for the
+        // office: nothing is recorded and no amount, date or status changes.
+        case 'save_payment_plan_note': {
+            if (!ars_payment_plan_get($conn, $arsCompanyId, $bookingId)) {
+                echo json_encode(['success' => false, 'error' => 'This booking has no monthly plan.']);
+                exit;
+            }
+            $seq = (int)($_POST['seq'] ?? -1);
+            $monthCount = count(ars_payment_plan_due_dates((string)$booking['check_in'], (string)$booking['check_out']));
+            if ($seq < 0 || $seq >= max(1, $monthCount)) {
+                echo json_encode(['success' => false, 'error' => 'Month not found on this plan.']);
+                exit;
+            }
+            $saved = ars_payment_plan_meta_save(
+                $conn, $arsCompanyId, $bookingId, $seq,
+                trim((string)($_POST['method'] ?? '')), (string)($_POST['notes'] ?? ''), (int)$userId
+            );
+            if (empty($saved['success'])) {
+                echo json_encode(['success' => false, 'error' => $saved['error'] ?? 'Could not save.']);
+                exit;
+            }
+            ars_booking_activity_log($conn, [
+                'company_id' => $arsCompanyId,
+                'booking_id' => $bookingId,
+                'booking_number' => $booking['booking_number'] ?? null,
+                'event_category' => 'payment',
+                'event_type' => 'payment_plan_month_note',
+                'title' => 'Monthly plan: month ' . ($seq + 1) . ' method / note updated',
+                'created_by' => $userId,
+            ]);
+            echo json_encode(['success' => true]);
             break;
         }
 
