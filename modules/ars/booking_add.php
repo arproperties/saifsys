@@ -9,8 +9,10 @@ require_once __DIR__ . '/includes/ars_guest_notifications.php';
 require_once __DIR__ . '/includes/ars_permissions.php';
 require_once __DIR__ . '/includes/ars_financial_lock.php';
 require_once __DIR__ . '/includes/ars_activity.php';
+require_once __DIR__ . '/includes/ars_deposit.php';
 
 $arsCompanyId = arsPageAuth($conn);
+ars_deposit_ensure_schema($conn);
 $brand = getBrandSettings($conn);
 $settings = getArsSettings($conn, $arsCompanyId);
 $userId = current_user_id();
@@ -76,6 +78,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($nights < 1) {
             $error = 'Minimum 1 night.';
         }
+    }
+
+    // The deposit can be taken in USD / EUR: typed in that currency, kept in AED at the rate given
+    $depositCurrency = strtoupper(trim((string)($_POST['deposit_currency'] ?? 'AED'))) ?: 'AED';
+    $depositFxAmount = null;
+    $depositFxRate = null;
+    if ($depositAmt > 0 && $depositCurrency !== 'AED') {
+        $depositFxRate = round((float)($_POST['deposit_fx_rate'] ?? 0), 6);
+        if (!isset(ars_deposit_currencies()[$depositCurrency])) {
+            $error = $error ?: 'Choose AED, USD or EUR for the security deposit.';
+        } elseif ($depositFxRate <= 0) {
+            $error = $error ?: 'Enter the exchange rate for the security deposit: how many AED for 1 ' . $depositCurrency . '.';
+        } else {
+            $depositFxAmount = round($depositAmt, 2);
+            $depositAmt = round($depositFxAmount * $depositFxRate, 2);
+        }
+    } else {
+        $depositCurrency = 'AED';
     }
 
     if (!$error && !$isHistorical) {
@@ -177,7 +197,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                              pricing_mode, vat_mode, entered_amount,
                              discount_type, discount_label, discount_percent, discount_amount, promo_code_id,
                              total_amount, paid_amount, balance_due, payment_status, expires_at,
-                             deposit_amount, deposit_status, is_historical,
+                             deposit_amount, deposit_status, deposit_currency, deposit_currency_amount, deposit_fx_rate, is_historical,
                              special_requests, internal_notes, created_by)
                         VALUES (
                             ?,?,?,?,?,?,?,?,
@@ -186,7 +206,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             ?,?,?,
                             ?,?,?,?,?,
                             ?,?,?, 'unpaid', ?,
-                            ?,?,?,?,?,?
+                            ?,?,?,?,?,?,?,?,?
                         )
                     ")->execute([
                         $arsCompanyId, $unitId, $guestId, $bookingNumber, $checkIn, $checkOut, $nights, $numGuests,
@@ -201,7 +221,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $pricingMode, $vatMode, $enteredStored,
                         $bDiscountType, $bDiscountLabel, $bDiscountPercent, $bDiscountAmount, $bPromoCodeId ?: null,
                         $pricing['total_amount'], 0.00, $pricing['total_amount'], $expiresAt,
-                        $depositAmt, $depStatus,
+                        $depositAmt, $depStatus, $depositFxAmount !== null ? $depositCurrency : 'AED', $depositFxAmount, $depositFxAmount !== null ? $depositFxRate : null,
                         $isHistorical ? 1 : 0,
                         $specialReqs ?: null, $internalNote ?: null, $userId,
                     ]);
@@ -631,10 +651,23 @@ ars_shell_begin([
     <div class="ars-card mb-4 ars-wizard-step" data-ars-wizard-panel="5">
       <div class="card-header">Services &amp; deposit</div>
       <div class="card-body row g-3">
+        <?php $depCurPosted = strtoupper((string)($_POST['deposit_currency'] ?? 'AED')); ?>
         <div class="col-sm-6">
-          <label class="form-label fw-semibold">Security deposit (AED)</label>
-          <input type="number" step="0.01" min="0" name="deposit_amount" id="depositAmount" class="form-control" value="<?= h($_POST['deposit_amount'] ?? '0') ?>" onchange="recalcPrice()">
+          <label class="form-label fw-semibold" for="depositAmount">Security deposit</label>
+          <div class="input-group">
+            <select name="deposit_currency" id="depositCurrency" class="form-select" style="max-width:130px" aria-label="Deposit currency">
+              <?php foreach (ars_deposit_currencies() as $depCode => $depCurInfo): ?>
+              <option value="<?= h($depCode) ?>" data-rate="<?= h((string)($depCode === 'AED' ? 1 : (ars_deposit_last_rate($conn, $arsCompanyId, $depCode) ?? ''))) ?>" <?= $depCode === $depCurPosted ? 'selected' : '' ?>><?= h($depCurInfo['label']) ?></option>
+              <?php endforeach; ?>
+            </select>
+            <input type="number" step="0.01" min="0" name="deposit_amount" id="depositAmount" class="form-control" value="<?= h($_POST['deposit_amount'] ?? '0') ?>" onchange="recalcPrice()">
+          </div>
           <small class="text-muted">Not included in total or VAT</small>
+        </div>
+        <div class="col-sm-4 <?= $depCurPosted === 'AED' ? 'd-none' : '' ?>" id="depositRateWrap">
+          <label class="form-label fw-semibold" for="depositRate" id="depositRateLabel">Rate: AED for 1 <?= h($depCurPosted) ?></label>
+          <input type="number" step="0.0001" min="0" name="deposit_fx_rate" id="depositRate" class="form-control" value="<?= h($_POST['deposit_fx_rate'] ?? '') ?>" placeholder="e.g. 3.6725">
+          <small class="text-muted">Kept in the accounts in AED. <strong id="depositAedHint"></strong></small>
         </div>
         <div class="col-12">
           <label class="form-label fw-semibold">Special requests</label>
@@ -850,10 +883,29 @@ function setPricingStatus(msg, isError) {
   text.textContent = msg;
 }
 
+// The deposit in AED: a USD / EUR deposit is its amount at the rate typed
 function currentDepositAmount() {
   var depEl = document.getElementById('depositAmount');
   var dep = depEl ? parseFloat(depEl.value || 0) : 0;
+  var cur = document.getElementById('depositCurrency');
+  if (cur && cur.value !== 'AED') {
+    var rate = parseFloat((document.getElementById('depositRate') || {}).value || 0);
+    dep = isFinite(rate) && rate > 0 ? Math.round(dep * rate * 100) / 100 : 0;
+  }
   return isFinite(dep) && dep > 0 ? dep : 0;
+}
+
+function syncDepositCurrency(fromCurrencyChange) {
+  var cur = document.getElementById('depositCurrency');
+  var rate = document.getElementById('depositRate');
+  var wrap = document.getElementById('depositRateWrap');
+  if (!cur || !rate || !wrap) return;
+  var foreign = cur.value !== 'AED';
+  if (fromCurrencyChange) rate.value = foreign ? (cur.options[cur.selectedIndex].getAttribute('data-rate') || '') : '';
+  wrap.classList.toggle('d-none', !foreign);
+  document.getElementById('depositRateLabel').textContent = 'Rate: AED for 1 ' + cur.value;
+  var aed = currentDepositAmount();
+  document.getElementById('depositAedHint').textContent = foreign && aed > 0 ? '= ' + arsMoney(aed) : '';
 }
 
 function setStayTotal(amount) {
@@ -1275,7 +1327,8 @@ function removePromo() {
     form.addEventListener('change', function(e) {
       var t = e.target;
       if (!t || !t.id) return;
-      if (['unitSelect','checkIn','checkOut','rateOverride','manualDiscountType','manualDiscountValue','pricingMode','vatMode','manualTotalAmount','depositAmount'].indexOf(t.id) !== -1) {
+      if (t.id === 'depositCurrency') syncDepositCurrency(true);
+      if (['unitSelect','checkIn','checkOut','rateOverride','manualDiscountType','manualDiscountValue','pricingMode','vatMode','manualTotalAmount','depositAmount','depositCurrency','depositRate'].indexOf(t.id) !== -1) {
         recalcPrice();
       }
       if (t.id === 'pricingMode') {
@@ -1290,7 +1343,8 @@ function removePromo() {
     form.addEventListener('input', function(e) {
       var t = e.target;
       if (!t || !t.id) return;
-      if (['rateOverride','manualDiscountValue','manualTotalAmount','depositAmount','checkIn','checkOut'].indexOf(t.id) !== -1) {
+      if (t.id === 'depositAmount' || t.id === 'depositRate') syncDepositCurrency(false);
+      if (['rateOverride','manualDiscountValue','manualTotalAmount','depositAmount','depositRate','checkIn','checkOut'].indexOf(t.id) !== -1) {
         recalcPrice();
       }
     });

@@ -110,6 +110,10 @@ try {
             }
             $sr = amp_sign_form($conn, $arsCompanyId, $booking, $rec, $type, (string)($_POST['signature'] ?? ''), $post('signer_name'),
                 ['photos' => $post('photos') === '1', 'remarks' => $post('remarks') === '1'], $userId);
+            if ($sr['ok']) {
+                // A signed report replaces an earlier "skipped"
+                $upd('report_skipped_at = NULL, report_skipped_by = NULL, report_skip_reason = NULL', []);
+            }
             $sr['ok'] ? $reply(true, 'Signed by ' . $sr['name'] . '. The signed ' . ($type === 'out' ? 'report' : 'form') . ' is saved to the booking documents.') : $reply(false, $sr['error']);
 
         case 'signed_upload':
@@ -124,8 +128,35 @@ try {
             if (empty($u['success'])) {
                 $reply(false, (string)$u['error']);
             }
+            $upd('report_skipped_at = NULL, report_skipped_by = NULL, report_skip_reason = NULL', []);
             amp_log($conn, $arsCompanyId, $booking, 'move_' . $type . '_signed', 'Signed ' . ($type === 'out' ? 'move-out report' : 'move-in form') . ' uploaded', '', $userId);
             $reply(true, 'Signed copy saved to the booking documents.');
+
+        case 'report_skip':
+            // Go on without a signed or emailed inspection report
+            $insp = ars_move_inspection_find($conn, $arsCompanyId, $bookingId, $type);
+            if (!$insp || $insp['status'] !== 'completed') {
+                $reply(false, 'Complete the inspection first.');
+            }
+            if (amp_signed_forms($conn, $arsCompanyId, $bookingId, $type, $rec)) {
+                $reply(false, 'The inspection report is already signed.');
+            }
+            $skipReason = mb_substr($post('reason'), 0, 255);
+            if ($skipReason === '') {
+                $reply(false, 'Enter the reason for skipping the inspection report.');
+            }
+            if (empty($rec['report_skipped_at'])) {
+                $upd('report_skipped_at = ?, report_skipped_by = ?, report_skip_reason = ?', [amp_now(), $userId, $skipReason]);
+                amp_log($conn, $arsCompanyId, $booking, 'move_' . $type . '_report_skipped', ($type === 'out' ? 'Move-out' : 'Move-in') . ' inspection report skipped', 'No signature and no email. Reason: ' . $skipReason, $userId);
+            }
+            $reply(true, 'Inspection report skipped.');
+
+        case 'report_skip_undo':
+            if (!empty($rec['report_skipped_at'])) {
+                $upd('report_skipped_at = NULL, report_skipped_by = NULL, report_skip_reason = NULL', []);
+                amp_log($conn, $arsCompanyId, $booking, 'move_' . $type . '_report_skip_undone', ($type === 'out' ? 'Move-out' : 'Move-in') . ' inspection report skip undone', '', $userId);
+            }
+            $reply(true, 'The inspection report step is open again.');
     }
 
     if ($type === 'in') {

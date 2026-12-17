@@ -202,6 +202,12 @@ $depositStatus = $booking['deposit_status'] ?? 'none';
 // A deposit can be paid in parts (e.g. 500 cash + 1,500 cheque): what is in, and what is still due
 ars_deposit_ensure_schema($conn);
 $depositReceivedSoFar = ars_deposit_received_so_far($booking);
+// A deposit taken in USD / EUR: amounts stay in AED, with the value in its own currency beside them
+$depositCurrency = ars_deposit_currency($booking);
+$depositFxRate = ars_deposit_fx_rate($booking);
+$depositFxRateText = rtrim(rtrim(number_format($depositFxRate, 6, '.', ''), '0'), '.');
+$depFx = static fn(float $aed): string => ($t = ars_deposit_in_currency($booking, $aed)) !== ''
+    ? ' <span class="text-muted small fw-normal">(' . h($t) . ')</span>' : '';
 $depositStillDue = ars_deposit_still_due($booking);
 $depositPartReceived = ars_deposit_is_part_received($booking);
 $depositReceipts = ars_deposit_receipts($conn, (int)$booking['company_id'], (int)$booking['id']);
@@ -1383,18 +1389,36 @@ echo $arsWsLifecycleHtml;
             <div class="card-body">
                 <?php $canEditDeposit = in_array($depositStatus, ['none', 'pending'], true); ?>
                 <?php if ($canEditDeposit): ?>
+                <?php $depTypedAmount = $depositCurrency !== 'AED' ? (float)$booking['deposit_currency_amount'] : $depositAmount; ?>
                 <div class="row g-2 align-items-end mb-3">
-                    <div class="col-sm-6">
-                        <label class="form-label fw-semibold small mb-1">Deposit amount (AED)</label>
+                    <div class="col-5 col-sm-3 col-md-2">
+                        <label class="form-label fw-semibold small mb-1" for="depositCurrencyInput">Currency</label>
+                        <select id="depositCurrencyInput" class="form-select">
+                            <?php foreach (ars_deposit_currencies() as $depCode => $depCurInfo): ?>
+                            <option value="<?= h($depCode) ?>" data-rate="<?= h((string)($depCode === 'AED' ? 1 : (ars_deposit_last_rate($conn, $arsCompanyId, $depCode) ?? ''))) ?>" <?= $depCode === $depositCurrency ? 'selected' : '' ?>><?= h($depCurInfo['label']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-7 col-sm-4">
+                        <label class="form-label fw-semibold small mb-1" for="depositAmountInput">Deposit amount</label>
                         <input type="number" step="0.01" min="0" id="depositAmountInput" class="form-control"
-                               value="<?= $depositAmount > 0 ? number_format($depositAmount, 2, '.', '') : '' ?>"
+                               value="<?= $depTypedAmount > 0 ? number_format($depTypedAmount, 2, '.', '') : '' ?>"
                                placeholder="0.00">
-                        <small class="text-muted">Refundable hold — separate from stay total. Guest can pay online or cash in the app.</small>
+                    </div>
+                    <div class="col-7 col-sm-3 <?= $depositCurrency === 'AED' ? 'd-none' : '' ?>" id="depositRateWrap">
+                        <label class="form-label fw-semibold small mb-1" for="depositRateInput" id="depositRateLabel">Rate: AED for 1 <?= h($depositCurrency) ?></label>
+                        <input type="number" step="0.0001" min="0" id="depositRateInput" class="form-control"
+                               value="<?= $depositCurrency !== 'AED' ? h($depositFxRateText) : '' ?>" placeholder="e.g. 3.6725">
                     </div>
                     <div class="col-sm-auto">
                         <button type="button" class="btn btn-ars btn-sm" onclick="saveSecurityDeposit()">
                             <i class="bi bi-save me-1"></i>Save amount
                         </button>
+                    </div>
+                    <div class="col-12">
+                        <small class="text-muted">Refundable hold — separate from stay total. Guest can pay online or cash in the app.</small>
+                        <small class="fw-semibold ms-1" id="depositAedHint"></small>
+                        <div class="small text-muted <?= $depositCurrency === 'AED' ? 'd-none' : '' ?>" id="depositFxNote">A USD or EUR deposit is kept in the accounts in AED at this rate.</div>
                     </div>
                 </div>
                 <?php endif; ?>
@@ -1490,10 +1514,10 @@ echo $arsWsLifecycleHtml;
                 <div class="alert alert-secondary py-2 small mb-3"><i class="bi bi-files me-1"></i>Marked as duplicate<?php if ($dupOfNo = $depNumOf((int)($booking['deposit_duplicate_of_booking_id'] ?? 0))): ?> of the deposit on <a href="booking_view.php?id=<?= (int)$booking['deposit_duplicate_of_booking_id'] ?>#security-deposit"><?= h($dupOfNo) ?></a><?php endif; ?>: <?= h($booking['deposit_duplicate_note']) ?></div>
                 <?php endif; ?>
                 <div class="row g-3">
-                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Deposit Amount</strong><span class="fw-bold">AED <?= number_format($depositAmount,2) ?></span></div>
+                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Deposit Amount</strong><?php if ($depositCurrency !== 'AED'): ?><span class="fw-bold" id="depositAmountShown"><?= h(ars_deposit_in_currency($booking, $depositAmount)) ?></span><div class="small text-muted">AED <?= number_format($depositAmount, 2) ?> at <?= h($depositFxRateText) ?></div><?php else: ?><span class="fw-bold" id="depositAmountShown">AED <?= number_format($depositAmount,2) ?></span><?php endif; ?></div>
                     <?php if ($depositStatus === 'pending'): ?>
-                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Received so far</strong>AED <?= number_format($depositReceivedSoFar, 2) ?></div>
-                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Still due</strong><span class="<?= $depositStillDue > 0.009 ? 'text-danger fw-semibold' : '' ?>">AED <?= number_format($depositStillDue, 2) ?></span></div>
+                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Received so far</strong>AED <?= number_format($depositReceivedSoFar, 2) ?><?= $depositReceivedSoFar > 0.009 ? $depFx($depositReceivedSoFar) : '' ?></div>
+                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Still due</strong><span class="<?= $depositStillDue > 0.009 ? 'text-danger fw-semibold' : '' ?>">AED <?= number_format($depositStillDue, 2) ?></span><?= $depositStillDue > 0.009 ? $depFx($depositStillDue) : '' ?></div>
                     <?php else: ?>
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Payment method</strong><?= h(ucwords(str_replace('_', ' ', (string)($booking['deposit_payment_method'] ?? ''))) ?: '—') ?></div>
                     <?php endif; ?>
@@ -1507,13 +1531,13 @@ echo $arsWsLifecycleHtml;
                     <?php $forfeited = (float)($booking['deposit_forfeited_amount'] ?? 0); ?>
                     <?php $heldRemaining = ars_deposit_held_remaining($booking); ?>
                     <?php if ($refunded > 0): ?>
-                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Refunded</strong>AED <?= number_format($refunded,2) ?> (<?= h($booking['deposit_refunded_date'] ?? '') ?>)</div>
+                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Refunded</strong>AED <?= number_format($refunded,2) ?><?= $depFx($refunded) ?> (<?= h($booking['deposit_refunded_date'] ?? '') ?>)</div>
                     <?php endif; ?>
                     <?php if ($forfeited > 0): ?>
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Deductions / forfeited</strong>AED <?= number_format($forfeited,2) ?></div>
                     <?php endif; ?>
                     <?php if (in_array($depositStatus, ['received', 'partially_refunded'], true)): ?>
-                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Still held</strong>AED <?= number_format($heldRemaining,2) ?></div>
+                    <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Still held</strong>AED <?= number_format($heldRemaining,2) ?><?= $heldRemaining > 0.009 ? $depFx($heldRemaining) : '' ?></div>
                     <?php endif; ?>
                     <?php if (($booking['deposit_journal_id'] ?? null) && count($depositReceipts) <= 1): ?>
                     <div class="col-6 col-sm-4"><strong class="text-muted d-block small">Receive Journal</strong><a class="badge bg-success text-decoration-none" href="<?= h($journalViewBase . (int)$booking['deposit_journal_id'] . $depJournalQs((int)$booking['deposit_journal_id'])) ?>" target="_blank">JV#<?= (int)$booking['deposit_journal_id'] ?></a></div>
@@ -2634,9 +2658,10 @@ document.addEventListener('DOMContentLoaded', function () {
             <div class="modal-body">
                 <div id="depRecModalAlert" class="d-none"></div>
                 <?php $depRecDue = $depositStatus === 'pending' ? $depositStillDue : $depositAmount; ?>
-                <div class="small mb-2">Still due: <strong>AED <?= number_format($depRecDue, 2) ?></strong><?php if ($depositPartReceived): ?> <span class="text-muted">(AED <?= number_format($depositReceivedSoFar, 2) ?> of <?= number_format($depositAmount, 2) ?> received)</span><?php endif; ?></div>
+                <div class="small mb-2">Still due: <strong>AED <?= number_format($depRecDue, 2) ?></strong><?= $depFx($depRecDue) ?><?php if ($depositPartReceived): ?> <span class="text-muted">(AED <?= number_format($depositReceivedSoFar, 2) ?> of <?= number_format($depositAmount, 2) ?> received)</span><?php endif; ?></div>
                 <div class="mb-3"><label class="form-label fw-semibold">Amount (AED)</label>
-                    <input type="number" step="0.01" min="0.01" max="<?= number_format($depRecDue, 2, '.', '') ?>" id="depRecAmount" class="form-control" value="<?= number_format($depRecDue, 2, '.', '') ?>" data-due="<?= number_format($depRecDue, 2, '.', '') ?>">
+                    <input type="number" step="0.01" min="0.01" max="<?= number_format($depRecDue, 2, '.', '') ?>" id="depRecAmount" class="form-control" value="<?= number_format($depRecDue, 2, '.', '') ?>" data-due="<?= number_format($depRecDue, 2, '.', '') ?>"<?php if ($depositCurrency !== 'AED'): ?> data-fx-currency="<?= h($depositCurrency) ?>" data-fx-rate="<?= h($depositFxRateText) ?>"<?php endif; ?>>
+                    <?php if ($depositCurrency !== 'AED'): ?><small class="d-block">Deposit taken in <?= h($depositCurrency) ?> at <?= h($depositFxRateText) ?>: enter the AED value. <strong id="depRecFxHint"></strong></small><?php endif; ?>
                     <small class="text-muted">Paid in parts? Enter this payment only (max <?= number_format($depRecDue, 2) ?>).</small></div>
                 <div class="mb-3">
                     <label class="form-label fw-semibold">Method</label>
@@ -2681,7 +2706,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 <div id="depSettleModalAlert"></div>
                 <?php $maxRefund = ars_deposit_held_remaining($booking); ?>
                 <p class="small text-muted mb-3">
-                    Held remaining: <strong>AED <?= number_format($maxRefund, 2) ?></strong>.
+                    Held remaining: <strong>AED <?= number_format($maxRefund, 2) ?></strong><?= $depFx($maxRefund) ?>.
                     Deductions release liability to HH income with <strong>no VAT</strong> (damage → 4140, lost/other → 4410).
                     Refund cash/bank posts on Real Estate COA — select the account below.
                 </p>
