@@ -346,6 +346,11 @@ ars_shell_begin([
                         <?= $input('terms_of_payment', 'Terms of Payment', 'text', 'col-6', 'maxlength="255"') ?>
                         <?= $input('security_deposit', 'Security Deposit (AED)', 'number', 'col-6', 'step="0.01" min="0"') ?>
 
+                        <div class="col-12">
+                            <label class="form-label small mb-1">Remarks <span class="text-muted">(printed at the bottom of the contract)</span></label>
+                            <textarea name="remarks" rows="3" class="form-control form-control-sm arc-field"><?= $fv('remarks') ?></textarea>
+                        </div>
+
                         <div class="col-12 mt-2">
                             <label class="form-label small mb-1">Letterhead</label>
                             <div class="input-group input-group-sm">

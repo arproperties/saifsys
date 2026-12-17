@@ -35,6 +35,7 @@ const ARC_FIELDS = [
     'rent' => 'Rent (AED)',
     'terms_of_payment' => 'Terms of Payment',
     'security_deposit' => 'Security Deposit (AED)',
+    'remarks' => 'Remarks',
 ];
 
 if (!function_exists('arc_ensure_tables')) {
@@ -94,6 +95,10 @@ if (!function_exists('arc_ensure_tables')) {
         $hasHideLease = $conn->query("SHOW COLUMNS FROM `ars_rental_contracts` LIKE 'hide_lease_id'")->fetch(PDO::FETCH_ASSOC);
         if (!$hasHideLease) {
             $conn->exec("ALTER TABLE `ars_rental_contracts` ADD COLUMN `hide_lease_id` VARCHAR(1) DEFAULT NULL AFTER `lease_no`");
+        }
+        $hasRemarks = $conn->query("SHOW COLUMNS FROM `ars_rental_contracts` LIKE 'remarks'")->fetch(PDO::FETCH_ASSOC);
+        if (!$hasRemarks) {
+            $conn->exec("ALTER TABLE `ars_rental_contracts` ADD COLUMN `remarks` TEXT DEFAULT NULL AFTER `security_deposit`");
         }
         $done = true;
         acl_ensure_tables($conn); // the clauses (ars_contract_clauses.php)
@@ -499,6 +504,14 @@ if (!function_exists('arc_ensure_tables')) {
             '{{DEPOSIT}}' => $money('security_deposit'),
             '{{DEPOSIT_WORDS_EN}}' => $words('security_deposit', 'en'),
         ];
+        // Remarks: the typed text on the ruled lines at the bottom; none typed = the four empty lines to write on.
+        if ($val('remarks') !== '') {
+            $remarksBlock = '<div style="border-bottom:1px solid #000; padding:2px 0 6px; font-size:11px; line-height:1.5;">'
+                . nl2br($e($val('remarks'))) . '</div>';
+        } else {
+            $remarksBlock = '<table class="remarks-lines">' . str_repeat('<tr><td>&nbsp;</td></tr>', 4) . '</table>';
+        }
+        $replacements['{{REMARKS_BLOCK}}'] = $remarksBlock;
         // Lease ID hidden: drop the whole "Lease ID:" line from the contract header.
         if ($val('hide_lease_id') === '1') {
             $html = str_replace('Lease ID: {{LEASE_ID}}', '', $html);
