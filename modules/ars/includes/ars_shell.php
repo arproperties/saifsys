@@ -145,6 +145,14 @@ if (!function_exists('ars_shell_nav_items')) {
                 'active' => $is(['bulk_email.php', 'bulk_email_preview.php', 'bulk_email_view.php']),
                 'visible' => true,
             ];
+            $items[] = [
+                'id' => 'rent-chat',
+                'label' => 'Rent chat (Ayla)',
+                'icon' => 'sparkles',
+                'href' => 'assist_rent_leads.php',
+                'active' => $is(['assist_rent_leads.php', 'assist_rent_wa_try.php']),
+                'visible' => true,
+            ];
         }
 
         if ($hasOps) {
