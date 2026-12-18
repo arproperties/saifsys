@@ -10,6 +10,7 @@
  *   Purchase  what the buyer bought, cash or ordered (api/mobile/purchase)
  *   Store     goods in and out of the stores (api/mobile/store)
  *   Bills     bills and money handed from person to person (api/mobile/bills)
+ *   Moves     ARS move-in / move-out checklist, photos and videos (api/mobile/moves)
  *
  * One PIN signs in to both through api/mobile/staff/signin.php, which hands
  * back a separate token for each app the person may use. Someone with only one
@@ -67,6 +68,7 @@ window.STAFF_CONFIG = <?= json_encode([
     'purchaseBase' => $apiRoot . '/purchase',
     'storeBase' => $apiRoot . '/store',
     'billsBase' => $apiRoot . '/bills',
+    'movesBase' => $apiRoot . '/moves',
     'appKey' => $appKey,
     'version' => $version,
 ], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) ?>;
@@ -77,6 +79,7 @@ window.STAFF_CONFIG = <?= json_encode([
 <script src="<?= htmlspecialchars($asset('js/purchase.js')) ?>"></script>
 <script src="<?= htmlspecialchars($asset('js/store.js')) ?>"></script>
 <script src="<?= htmlspecialchars($asset('js/bills.js')) ?>"></script>
+<script src="<?= htmlspecialchars($asset('js/moves.js')) ?>"></script>
 <script src="<?= htmlspecialchars($asset('js/app.js')) ?>"></script>
 </body>
 </html>

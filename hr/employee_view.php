@@ -5221,6 +5221,8 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                     'purchase' => ['Purchase', 'bi-cart-check', 'The Purchase button in the staff app: they record what they buy, cash at a shop or ordered from a supplier, with a photo of the bill.'],
                                     'store' => ['Store', 'bi-box-seam', 'The Store button in the staff app: the store keeper records goods in, goods out, moves between stores and count corrections.'],
                                     'bills' => ['Bills', 'bi-receipt', 'The Bills button in the staff app: they hand bills or money to each other, accept or reject them, and keep them. On for everyone with a PIN unless turned off here; only people with Bills on can be given a bill.'],
+                                    'moves' => ['ARS', 'bi-building', 'The ARS button in the staff app: add a new booking with the guest ID, and do the move-in / move-out checklist with photos and videos. All of it is saved in saifsys. Off for everyone until switched on here.'],
+                                    'moves_confirm' => ['ARS · Confirm bookings', 'bi-check2-circle', 'Lets them confirm a pending booking in the ARS part of the staff app. Confirming posts the booking to accounting, the same as the Confirm button on the booking page. Needs ARS above to be on. Off until switched on here.'],
                                 ];
                                 foreach ($staffAppSwitches as $switchApp => [$switchLabel, $switchIcon, $switchHint]):
                                     $switchOn = $opsPinUserId > 0 && fleet_app_access_has($conn, $opsPinUserId, $switchApp);

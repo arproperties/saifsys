@@ -402,6 +402,9 @@ if ($planSchedule && $balanceDue <= 0.009) {
     $planSchedule['due_now'] = 0.0;
     $planSchedule['overdue'] = 0.0;
 }
+// Method and note written against each month.
+$planMeta = $paymentPlan ? ars_payment_plan_meta_get($conn, $arsCompanyId, $bookingId) : [];
+
 // The saved plan's months for the Record Payment window, which lists them with
 // an edit button each. "status" is what the month is pinned to, if anything.
 $planRowsJson = '';
@@ -2137,13 +2140,31 @@ echo $arsWsLifecycleHtml;
                         'upcoming' => ['Not due yet', 'bg-light text-muted border'],
                         'after_checkout' => ['After check-out', 'bg-secondary'],
                     ][$inst['state']];
+                    $instMeta = $planMeta[$inst['seq']] ?? ['method' => null, 'notes' => null];
+                    $instNote = trim(($instMeta['method'] !== null ? ars_payment_plan_methods()[$instMeta['method']] ?? '' : '') . ($instMeta['method'] !== null && $instMeta['notes'] !== null ? ' · ' : '') . (string)$instMeta['notes']);
                     ?>
-                    <div class="d-flex justify-content-between align-items-center small py-1 border-top">
-                        <span><?= h(date('d M Y', strtotime($inst['due_date']))) ?></span>
-                        <span class="d-flex align-items-center gap-2">
-                            <span class="ars-tabular">AED <?= number_format($inst['amount'], 2) ?></span>
-                            <span class="badge <?= $instBadge[1] ?>"><?= h($instBadge[0]) ?></span>
-                        </span>
+                    <div class="border-top py-1" data-plan-seq="<?= (int)$inst['seq'] ?>">
+                        <div class="d-flex justify-content-between align-items-center small">
+                            <span><?= h(date('d M Y', strtotime($inst['due_date']))) ?></span>
+                            <span class="d-flex align-items-center gap-2">
+                                <span class="ars-tabular">AED <?= number_format($inst['amount'], 2) ?></span>
+                                <span class="badge <?= $instBadge[1] ?>"><?= h($instBadge[0]) ?></span>
+                                <button type="button" class="btn btn-link btn-sm p-0 ars-plan-add" title="Method and note" aria-label="Method and note"><i class="bi <?= $instNote !== '' ? 'bi-pencil' : 'bi-plus-circle' ?>"></i></button>
+                            </span>
+                        </div>
+                        <?php if ($instNote !== ''): ?><div class="small text-muted ars-plan-line"><?= h($instNote) ?></div><?php endif; ?>
+                        <div class="ars-plan-edit d-none mt-1">
+                            <div class="d-flex gap-2">
+                                <select class="form-select form-select-sm ars-plan-method" style="width:auto" aria-label="Method">
+                                    <option value="">Method</option>
+                                    <?php foreach (ars_payment_plan_methods() as $mk => $ml): ?>
+                                    <option value="<?= h($mk) ?>"<?= $instMeta['method'] === $mk ? ' selected' : '' ?>><?= h($ml) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <input type="text" class="form-control form-control-sm ars-plan-notes" maxlength="500" placeholder="Note" aria-label="Note" value="<?= h((string)$instMeta['notes']) ?>">
+                                <button type="button" class="btn btn-sm btn-ars ars-plan-save">Save</button>
+                            </div>
+                        </div>
                     </div>
                     <?php endforeach; ?>
                 </div>
@@ -2449,6 +2470,48 @@ document.addEventListener('DOMContentLoaded', function () {
     }).catch(function () { $('abrConfirm').disabled = false; alertMsg('Network error'); });
   });
 });
+
+(function () {
+  var rows = document.querySelectorAll('div[data-plan-seq]');
+  if (!rows.length) return;
+  rows.forEach(function (row) {
+    var seq = row.getAttribute('data-plan-seq');
+    var box = row.querySelector('.ars-plan-edit');
+    var add = row.querySelector('.ars-plan-add');
+    var method = row.querySelector('.ars-plan-method');
+    var notes = row.querySelector('.ars-plan-notes');
+    var btn = row.querySelector('.ars-plan-save');
+    if (!box || !add || !btn) return;
+    add.addEventListener('click', function () { box.classList.toggle('d-none'); if (!box.classList.contains('d-none')) notes.focus(); });
+    btn.addEventListener('click', function () {
+      var meta = document.querySelector('meta[name="ars-csrf"]');
+      var fd = new FormData();
+      fd.append('action', 'save_payment_plan_note');
+      fd.append('booking_id', String(window.ARS_BOOKING_ID));
+      fd.append('seq', seq);
+      fd.append('method', method.value);
+      fd.append('notes', notes.value);
+      fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+      btn.disabled = true;
+      fetch('ajax_booking_actions.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d || !d.success) throw new Error((d && d.error) || 'Could not save.');
+          var label = method.value ? method.options[method.selectedIndex].text : '';
+          var text = label && notes.value.trim() ? label + ' · ' + notes.value.trim() : (label || notes.value.trim());
+          var line = row.querySelector('.ars-plan-line');
+          if (text) {
+            if (!line) { line = document.createElement('div'); line.className = 'small text-muted ars-plan-line'; box.parentNode.insertBefore(line, box); }
+            line.textContent = text;
+          } else if (line) { line.remove(); }
+          add.querySelector('i').className = 'bi ' + (text ? 'bi-pencil' : 'bi-plus-circle');
+          box.classList.add('d-none');
+        })
+        .catch(function (e) { alert(e.message || 'Could not save.'); })
+        .then(function () { btn.disabled = false; });
+    });
+  });
+})();
 </script>
 
 <!-- Add Payment Modal -->

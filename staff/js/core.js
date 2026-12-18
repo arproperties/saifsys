@@ -44,6 +44,8 @@
       storeHint: 'Goods in and out',
       bills: 'Bills',
       billsHint: 'Bills and money handed over',
+      moves: 'ARS',
+      movesHint: 'Today, bookings, move in and out',
       back: 'Home',
       settings: 'Settings',
     },
@@ -123,12 +125,12 @@
   };
 
   /**
-   * { user: {id, name}, tokens: {cleaning, driver, purchase, store, bills: string|null} }
+   * { user: {id, name}, tokens: {cleaning, driver, purchase, store, bills, moves: string|null} }
    * One token per app: each API only accepts its own.
    */
   function session() {
     var s = readJson(KEYS.session, null);
-    return s && s.user && s.user.id && s.tokens && (s.tokens.cleaning || s.tokens.driver || s.tokens.purchase || s.tokens.store || s.tokens.bills) ? s : null;
+    return s && s.user && s.user.id && s.tokens && (s.tokens.cleaning || s.tokens.driver || s.tokens.purchase || s.tokens.store || s.tokens.bills || s.tokens.moves) ? s : null;
   }
 
   function setSession(s) { writeJson(KEYS.session, s); }
@@ -141,7 +143,7 @@
   function hasApp(app) { return !!token(app); }
 
   function apps() {
-    return ['driver', 'cleaning', 'purchase', 'store', 'bills'].filter(hasApp);
+    return ['driver', 'cleaning', 'purchase', 'store', 'bills', 'moves'].filter(hasApp);
   }
 
   /** Per-install id the sign-in lockout counts against. Kept across sign-outs. Not a secret. */
@@ -556,7 +558,14 @@
     }
     morphAttrs(from, to);
     var tag = from.nodeName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    if (tag === 'SELECT') {
+      // A select's value is the option marked selected in the template, applied after its options are updated.
+      var sv = to.value;
+      morphChildren(from, to);
+      if (from !== document.activeElement && from.value !== sv) from.value = sv;
+      return;
+    }
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
       // What the person is typing belongs to them, not to the template.
       if (from !== document.activeElement) {
         var v = tag === 'TEXTAREA' ? to.textContent : to.getAttribute('value') || '';
@@ -608,7 +617,7 @@
     if (!s || state.route.app === 'signin') return modules.app.renderSignIn();
     var r = state.route;
     if (r.app === 'settings') return modules.app.renderSettings();
-    if (['driver', 'cleaning', 'purchase', 'store', 'bills'].indexOf(r.app) !== -1 && hasApp(r.app) && modules[r.app]) {
+    if (['driver', 'cleaning', 'purchase', 'store', 'bills', 'moves'].indexOf(r.app) !== -1 && hasApp(r.app) && modules[r.app]) {
       return modules[r.app].render(r);
     }
     // Home, or an app this person no longer has.

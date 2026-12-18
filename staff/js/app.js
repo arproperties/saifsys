@@ -70,6 +70,7 @@
           purchase: data.apps && data.apps.purchase ? data.apps.purchase.token : null,
           store: data.apps && data.apps.store ? data.apps.store.token : null,
           bills: data.apps && data.apps.bills ? data.apps.bills.token : null,
+          moves: data.apps && data.apps.moves ? data.apps.moves.token : null,
         },
       });
       pin.value = '';
@@ -117,6 +118,7 @@
       { app: 'purchase', title: T.home.purchase, hint: T.home.purchaseHint, icon: 'cart' },
       { app: 'store', title: T.home.store, hint: T.home.storeHint, icon: 'box' },
       { app: 'bills', title: T.home.bills, hint: T.home.billsHint, icon: 'receipt' },
+      { app: 'moves', title: T.home.moves, hint: T.home.movesHint, icon: 'list' },
     ].filter(function (t) { return S.hasApp(t.app); }).map(function (t) {
       var mod = S.modules[t.app];
       var status = mod && mod.tileStatus ? mod.tileStatus(t.kind) : null;
@@ -144,7 +146,7 @@
   function renderSettings() {
     var s = S.session();
     var names = S.apps().map(function (a) {
-      return a === 'driver' ? T.home.driver : a === 'purchase' ? T.home.purchase : a === 'store' ? T.home.store : a === 'bills' ? T.home.bills : T.home.cleaning + ' · ' + T.home.maintenance;
+      return a === 'driver' ? T.home.driver : a === 'purchase' ? T.home.purchase : a === 'store' ? T.home.store : a === 'bills' ? T.home.bills : a === 'moves' ? T.home.moves : T.home.cleaning + ' · ' + T.home.maintenance;
     }).join(' · ');
     return '<main class="screen">' +
       S.backBar('core:back', T.settings.back) +
@@ -184,7 +186,7 @@
   // --- Starting up -----------------------------------------------------------
 
   function startApps() {
-    ['driver', 'cleaning', 'purchase', 'store', 'bills'].forEach(function (k) {
+    ['driver', 'cleaning', 'purchase', 'store', 'bills', 'moves'].forEach(function (k) {
       if (S.hasApp(k) && S.modules[k] && S.modules[k].start) S.modules[k].start();
     });
   }
