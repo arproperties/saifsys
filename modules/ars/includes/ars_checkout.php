@@ -161,3 +161,28 @@ function ars_booking_check_out(PDO $conn, int $companyId, array $booking, string
         'planned_check_out' => $plannedOut,
     ];
 }
+
+/**
+ * Check a guest in: the one place that does it, for the booking page and the staff app's move-in. The caller has
+ * already checked the booking is confirmed and, for a long stay, that the keys are handed over.
+ *
+ * @param callable $audit function (string $action, string $summary): void
+ */
+function ars_booking_check_in(PDO $conn, int $companyId, array $booking, ?int $userId, callable $audit): void
+{
+    $bookingId = (int)$booking['id'];
+    $conn->prepare("UPDATE ars_bookings SET status = 'checked_in', updated_at = NOW() WHERE id = ? AND company_id = ?")
+        ->execute([$bookingId, $companyId]);
+    ars_booking_activity_log($conn, [
+        'company_id' => $companyId,
+        'booking_id' => $bookingId,
+        'booking_number' => $booking['booking_number'] ?? null,
+        'event_category' => 'operational',
+        'event_type' => 'check_in',
+        'title' => 'Guest checked in',
+        'previous_value' => 'confirmed',
+        'new_value' => 'checked_in',
+        'created_by' => $userId,
+    ]);
+    $audit('status_change', 'Checked in booking ' . ($booking['booking_number'] ?? ('#' . $bookingId)));
+}

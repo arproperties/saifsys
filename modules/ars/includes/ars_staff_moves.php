@@ -191,6 +191,7 @@ function asm_detail(PDO $conn, int $companyId, int $bookingId, string $type, ?in
         'progress' => ars_move_inspection_progress($conn, $id),
         'chunk_size' => ars_move_inspection_video_chunk_size(),
         'checkout' => $type === 'out' ? asm_checkout_info($conn, $companyId, $bookingId, $insp) : null,
+        'checkin' => $type === 'in' ? asm_checkin_info($conn, $companyId, $bookingId, $insp) : null,
     ];
 }
 
@@ -547,4 +548,151 @@ function asm_form_create(PDO $conn, int $companyId, array $f, ?int $userId, arra
     $row = $conn->prepare('SELECT total_amount FROM ars_bookings WHERE id = ?');
     $row->execute([(int)$res['booking_id']]);
     return ['ok' => true, 'error' => '', 'booking_id' => (int)$res['booking_id'], 'guest_id' => (int)$data['guest_id'], 'booking_number' => (string)$res['booking_number'], 'total' => (float)$row->fetchColumn()];
+}
+
+/**
+ * Why a guest cannot be moved in yet (null = they can). A long stay (or a unit set to use the move-in process) has the
+ * same gates as the saifsys Move-In page: payment, then the checklist, then the keys. The payment gate is never skipped
+ * from the app; Owner / Admin / ARS core staff confirm a payment by hand on the booking's Move-In page.
+ */
+function asm_in_blocker(PDO $conn, int $companyId, array $b, ?array $rec, ?array $insp): ?string
+{
+    if ($b['status'] === 'pending') {
+        return 'The booking is not confirmed yet. The office confirms it first.';
+    }
+    if ($b['status'] !== 'confirmed') {
+        return 'The guest is ' . str_replace('_', ' ', (string)$b['status']) . ', so there is no move-in to do.';
+    }
+    if (!$insp || $insp['status'] !== 'completed') {
+        return 'Submit the move-in checklist first.';
+    }
+    if (amp_ready($conn) && amp_process_on($conn, $companyId, $b, 'in')) {
+        $pay = amp_payment($b);
+        if (!$pay['auto_done'] && empty($rec['payment_override'])) {
+            $what = [];
+            if (!$pay['first']['done']) {
+                $what[] = 'the first payment';
+            }
+            if (!$pay['deposit']['done']) {
+                $what[] = 'the security deposit';
+            }
+            return 'Not received yet: ' . implode(' and ', $what) . '. The office must confirm it before the keys are handed over.';
+        }
+    }
+    return null;
+}
+
+/**
+ * What the app shows after a move-in checklist is submitted: whether the guest can be moved in now, and the keys to hand
+ * over. The keys are the same rows as on the saifsys Move-In page.
+ *
+ * @return array<string,mixed>
+ */
+function asm_checkin_info(PDO $conn, int $companyId, int $bookingId, array $insp): array
+{
+    require_once __DIR__ . '/ars_move_process.php';
+    $b = amp_booking($conn, $companyId, $bookingId);
+    $status = (string)($b['status'] ?? '');
+    $today = (new DateTime('now', new DateTimeZone('Asia/Dubai')))->format('Y-m-d');
+    $needsKeys = $b && amp_ready($conn) && amp_process_on($conn, $companyId, $b, 'in');
+    $rec = $needsKeys ? amp_record($conn, $companyId, $bookingId, 'in') : null;
+    $keys = [];
+    if ($rec) {
+        foreach (amp_keys($conn, $companyId, $bookingId) as $k) {
+            $keys[] = ['id' => (int)$k['id'], 'label' => (string)$k['key_label'], 'quantity' => (int)$k['quantity'], 'card' => (string)($k['card_numbers'] ?? '')];
+        }
+    }
+    $blocker = $b ? asm_in_blocker($conn, $companyId, $b, $rec, $insp) : 'Booking not found.';
+    $date = $rec && !empty($rec['key_handover_date']) ? (string)$rec['key_handover_date'] : (string)($b['check_in'] ?? $today);
+    return [
+        'done' => in_array($status, ['checked_in', 'checked_out', 'completed'], true),
+        'can' => $blocker === null,
+        'blocker' => $blocker,
+        'needs_keys' => $needsKeys,
+        'keys' => $keys,
+        'date' => $date > $today ? $today : $date,
+        'planned' => (string)($b['check_in'] ?? ''),
+        'today' => $today,
+    ];
+}
+
+/**
+ * The guest arrives: hand over the keys (when the stay needs it) and check the guest in, the same way the booking page does.
+ * Payment is checked, never recorded, here.
+ *
+ * @param array<string,mixed> $body  move_in_date (default: the booking's), keys {id: {qty, card}}
+ * @return array{ok:bool,error?:string}
+ */
+function asm_in_finish(PDO $conn, int $companyId, int $bookingId, ?int $userId, string $staffName, array $body): array
+{
+    require_once __DIR__ . '/ars_move_process.php';
+    require_once __DIR__ . '/ars_checkout.php';
+    $b = amp_booking($conn, $companyId, $bookingId);
+    if (!$b) {
+        return ['ok' => false, 'error' => 'That booking is not there any more.'];
+    }
+    $insp = ars_move_inspection_find($conn, $companyId, $bookingId, 'in');
+    $needs = amp_ready($conn) && amp_process_on($conn, $companyId, $b, 'in');
+    $rec = $needs ? amp_record($conn, $companyId, $bookingId, 'in') : null;
+    if ($err = asm_in_blocker($conn, $companyId, $b, $rec, $insp)) {
+        return ['ok' => false, 'error' => $err];
+    }
+    if ($needs && !$rec && $b['status'] === 'confirmed') {
+        $st = amp_start($conn, $companyId, $b, 'in', $userId);
+        if (!$st['ok']) {
+            return ['ok' => false, 'error' => $st['error']];
+        }
+        $rec = amp_record($conn, $companyId, $bookingId, 'in');
+    }
+    $today = (new DateTime('now', new DateTimeZone('Asia/Dubai')))->format('Y-m-d');
+
+    if ($needs && $rec) {
+        $date = trim((string)($body['move_in_date'] ?? '')) ?: ((string)($rec['key_handover_date'] ?: $b['check_in']));
+        $d = DateTime::createFromFormat('Y-m-d', $date);
+        if (!$d || $d->format('Y-m-d') !== $date) {
+            return ['ok' => false, 'error' => 'Choose a valid move-in date.'];
+        }
+        if ($err = amp_move_in_date_error($b, $date)) {
+            return ['ok' => false, 'error' => $err];
+        }
+        if ($date > $today) {
+            return ['ok' => false, 'error' => 'The move-in date (' . date('d M Y', strtotime($date)) . ') is in the future. Hand the keys over on that day.'];
+        }
+        if (empty($rec['keys_handed_over'])) {
+            $u = $conn->prepare('UPDATE ars_move_keys SET quantity = ?, card_numbers = ? WHERE id = ? AND company_id = ? AND booking_id = ?');
+            foreach ((array)($body['keys'] ?? []) as $kid => $k) {
+                $qty = trim((string)($k['qty'] ?? ''));
+                if (!ctype_digit($qty) || (int)$qty > 99) {
+                    return ['ok' => false, 'error' => 'Enter a key quantity from 0 to 99.'];
+                }
+                $card = trim((string)($k['card'] ?? ''));
+                $u->execute([(int)$qty, $card !== '' ? mb_substr($card, 0, 255) : null, (int)$kid, $companyId, $bookingId]);
+            }
+            $rows = amp_keys($conn, $companyId, $bookingId);
+            $something = amp_keys_summary($rows)['rows'] > 0;
+            foreach ($rows as $k) {
+                $something = $something || trim((string)$k['card_numbers']) !== '';
+            }
+            if (!$something) {
+                return ['ok' => false, 'error' => 'Enter a quantity, or the access code / card no. (quantity can stay 0 when there is no physical key).'];
+            }
+            $conn->prepare('UPDATE ars_move_ins SET key_handover_date = ?, keys_handed_over = 1, keys_handed_over_at = NOW(), keys_handed_over_by = ? WHERE id = ? AND company_id = ?')
+                ->execute([$date, $userId, (int)$rec['id'], $companyId]);
+            amp_log($conn, $companyId, $b, 'move_in_keys', 'Keys & access handed over (staff app)', '', $userId);
+        }
+    }
+
+    $audit = static function (string $action, string $summary) use ($companyId, $bookingId, $userId, $b, $staffName): void {
+        try {
+            require_once dirname(__DIR__, 3) . '/includes/AuditService.php';
+            AuditService::logEvent([
+                'action' => $action, 'module' => 'ars', 'company_id' => $companyId, 'object_type' => 'ars_bookings',
+                'object_id' => (string)$bookingId, 'object_ref' => (string)($b['booking_number'] ?? ('Booking #' . $bookingId)),
+                'summary' => $summary . ' (staff app: ' . $staffName . ')', 'user_id' => $userId, 'source' => 'user', 'success' => true,
+            ]);
+        } catch (Throwable $ignored) {
+        }
+    };
+    ars_booking_check_in($conn, $companyId, $b, $userId, $audit);
+    return ['ok' => true];
 }

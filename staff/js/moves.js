@@ -43,6 +43,13 @@
     coKeys: 'Keys and cards that came back',
     coAck: 'Not everything was returned. I confirm the partial return.',
     coGo: 'Check the guest out',
+    ciTitle: 'Move the guest in',
+    ciDone: 'The guest is checked in. The office finishes the rest.',
+    ciDate: 'Date the guest moves in',
+    ciKeys: 'Keys and cards handed over',
+    ciCard: 'Card / key no. or access code',
+    ciGo: 'Hand over the keys and check the guest in',
+    ciHint: 'Records the key handover and checks the guest in in saifsys. Payment is only checked here: the office confirms it.',
     coHint: 'Records the key return and checks the guest out in saifsys. The deposit and any charges stay with the office.',
     retry: 'Try again',
     moveIn: 'Move in',
@@ -365,6 +372,30 @@
     return h + '<div class="mt-3">' + button(T.coGo, 'moves:checkout', { disabled: !!state.busy }) + '</div></div>';
   }
 
+  function checkinCard(d) {
+    var c = d.checkin;
+    if (!c) return '';
+    var head = '<h2 class="h3 section-title mt-4">' + esc(T.ciTitle) + '</h2>';
+    if (c.done) return head + '<div class="card" style="background:#DCFCE7;color:#166534">' + esc(T.ciDone) + '</div>';
+    if (!c.can) return c.blocker ? head + '<div class="card" style="background:#FEF3C7;color:#92400E">' + esc(c.blocker) + '</div>' : '';
+    var ci = state.ci = state.ci || { date: '', keys: {} };
+    var h = head + '<div class="card"><div class="small secondary">' + esc(T.ciHint) + '</div>';
+    if (c.needs_keys) {
+      h += '<label class="small secondary mt-3" style="display:block" for="ci-date">' + esc(T.ciDate) + '</label>' +
+        '<input class="field" id="ci-date" type="date" value="' + esc(ci.date || c.date) + '" max="' + esc(c.today) + '">';
+      h += '<div class="small secondary mt-3">' + esc(T.ciKeys) + '</div>';
+      c.keys.forEach(function (k) {
+        var cur = ci.keys[k.id] || {};
+        var qty = cur.qty !== undefined ? cur.qty : k.quantity;
+        var card = cur.card !== undefined ? cur.card : k.card;
+        h += '<div class="mt-2"><div class="small">' + esc(k.label) + '</div><div class="row" style="gap:8px">' +
+          '<input class="field" style="width:80px" id="ci-qty-' + k.id + '" type="number" inputmode="numeric" min="0" max="99" value="' + esc(qty) + '">' +
+          '<input class="field grow" id="ci-card-' + k.id + '" type="text" maxlength="255" placeholder="' + esc(T.ciCard) + '" value="' + esc(card) + '"></div></div>';
+      });
+    }
+    return h + '<div class="mt-3">' + button(T.ciGo, 'moves:checkin', { disabled: !!state.busy }) + '</div></div>';
+  }
+
   function renderMove(route) {
     var m = { booking_id: route.booking, type: route.type };
     var d = state.detail && state.detailKey === keyOf(m) ? state.detail : null;
@@ -386,6 +417,7 @@
     if (locked) body += '<div class="card mt-3" style="background:#DCFCE7;color:#166534">' + esc(T.submittedBy(d.completed_by || '', stamp(d.completed_at))) + '</div>';
 
     if (locked && d.type === 'out') body += checkoutCard(d);
+    if (locked && d.type === 'in') body += checkinCard(d);
 
     body += guestIdCard(d, locked);
 
@@ -625,6 +657,22 @@
         S.go({ app: 'moves', view: 'move', booking: m.booking_id, type: m.type });
         break;
       }
+      case 'checkin': {
+        var cc = state.detail && state.detail.checkin;
+        if (!cc) break;
+        var keysIn = {};
+        (cc.keys || []).forEach(function (k) {
+          var q = document.getElementById('ci-qty-' + k.id), cd2 = document.getElementById('ci-card-' + k.id);
+          keysIn[k.id] = { qty: q ? q.value : k.quantity, card: cd2 ? cd2.value : k.card };
+        });
+        var dEl = document.getElementById('ci-date');
+        state.busy = '…';
+        S.render();
+        api(movePath(state.detail) + '/checkin', { method: 'POST', json: { move_in_date: dEl ? dEl.value : '', keys: keysIn } }).then(function () {
+          state.busy = ''; state.ci = null; S.toast('Checked in.'); state.list = null; refreshDetail(); load();
+        }, function (e) { state.busy = ''; fail(e); S.render(); });
+        break;
+      }
       case 'checkout': {
         var cd = state.detail && state.detail.checkout;
         if (!cd) break;
@@ -689,7 +737,7 @@
             api(movePath(state.detail) + '/submit', { method: 'POST', json: {} }).then(function () {
               S.toast(T.submitted + '.');
               state.list = null;
-              if (state.detail && state.detail.type === 'out') { refreshDetail(); load(); return; }
+              if (state.detail && (state.detail.type === 'out' || state.detail.type === 'in')) { refreshDetail(); load(); return; }
               S.go({ app: 'moves', view: 'moves' }, true);
               load();
             }, fail);
@@ -704,6 +752,12 @@
     var t = e.target;
     if (t.id === 'mv-notes') state.notes = t.value;
     if (t.id === 'pick-sel' && state.pick) { state.pick.sel = t.value; S.render(); return; }
+    if (/^ci-/.test(t.id || '')) {
+      var is = state.ci = state.ci || { date: '', keys: {} };
+      if (t.id === 'ci-date') is.date = t.value;
+      else { var ik = /^ci-(qty|card)-(\d+)$/.exec(t.id); if (ik) { is.keys[ik[2]] = is.keys[ik[2]] || {}; is.keys[ik[2]][ik[1]] = t.value; } }
+      return;
+    }
     if (/^co-/.test(t.id || '')) {
       var cs = state.co = state.co || { date: '', keys: {}, ack: false };
       if (t.id === 'co-date') cs.date = t.value;
@@ -723,7 +777,7 @@
 
   // A remark typed on an item is saved when the person leaves the box (only for an item already ticked, or on the next tick).
   function change(e) {
-    if (/^(nb|gid|pick|co)-/.test(e.target.id || '')) { input(e); return; }
+    if (/^(nb|gid|pick|co|ci)-/.test(e.target.id || '')) { input(e); return; }
     var m = /^mv-rem-(\d+)$/.exec(e.target.id || '');
     if (!m) return;
     var it = itemById(Number(m[1]));
@@ -741,7 +795,7 @@
       load();
     },
     beforeSignOut: function () {
-      state.list = null; state.detail = null; state.notes = null; state.busy = ''; state.form = null; state.done = null; state.units = null; state.pick = null; state.co = null;
+      state.list = null; state.detail = null; state.notes = null; state.busy = ''; state.form = null; state.done = null; state.units = null; state.pick = null; state.co = null; state.ci = null;
     },
     tileStatus: function () {
       var open = (state.list || []).filter(function (m) { return m.status !== 'completed'; }).length;
