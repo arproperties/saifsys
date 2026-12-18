@@ -69,6 +69,9 @@ try {
     if ($route === 'start' && $method === 'GET') {
         customer_api_send_ok(['moves' => asm_list($conn, $cid), 'staff' => ['id' => $uid, 'name' => $staff['name']], 'can_confirm' => moves_api_can_confirm($conn, $uid)]);
     }
+    if ($route === 'pick-out' && $method === 'GET') {
+        customer_api_send_ok(['guests' => asm_pick_out($conn, $cid)]);
+    }
     if ($route === 'units' && $method === 'GET') {
         customer_api_send_ok(['units' => asm_units($conn, $cid)]);
     }
@@ -261,6 +264,13 @@ try {
                 ars_move_inspection_video_discard($token);
             }
             customer_api_send_ok(['cancelled' => true]);
+        }
+        if ($method === 'POST' && $rest === 'checkout' && $type === 'out') {
+            $res = asm_out_finish($conn, $cid, $bookingId, $uid, (string)$staff['name'], $body);
+            if (!$res['ok']) {
+                customer_api_send_error('refused', $res['error'], 422);
+            }
+            customer_api_send_ok(['checked_out' => true, 'early' => !empty($res['result']['is_early_checkout']), 'actual' => $res['result']['actual_check_out'] ?? null]);
         }
         if ($method === 'POST' && $rest === 'submit') {
             $already = $insp['status'] === 'completed';

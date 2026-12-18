@@ -79,6 +79,39 @@ function asm_list(PDO $conn, int $companyId): array
     return $out;
 }
 
+/**
+ * Every guest who is checked in, for "Move out another unit": the list above only shows guests whose planned check-out is
+ * near, so a guest leaving early (or a stay the office has not closed) is not in it. Staff pick the unit here instead.
+ * Opening one makes the same move-out inspection as from the list; nothing about the booking changes.
+ *
+ * @return list<array<string,mixed>>
+ */
+function asm_pick_out(PDO $conn, int $companyId): array
+{
+    $stmt = $conn->prepare("
+        SELECT b.id, b.booking_number, b.check_out, g.first_name, g.last_name, u.unit_number, bl.name AS building_name
+        FROM ars_bookings b
+        LEFT JOIN ars_guests g ON g.id = b.guest_id
+        LEFT JOIN re_units u ON u.id = b.unit_id
+        LEFT JOIN re_buildings bl ON bl.id = u.building_id
+        WHERE b.company_id = ? AND b.status = 'checked_in'
+        ORDER BY bl.name, u.unit_number, b.id
+    ");
+    $stmt->execute([$companyId]);
+    $out = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $b) {
+        $out[] = [
+            'booking_id' => (int)$b['id'],
+            'booking_number' => (string)$b['booking_number'],
+            'unit' => (string)$b['unit_number'],
+            'building' => (string)$b['building_name'],
+            'guest' => trim($b['first_name'] . ' ' . $b['last_name']),
+            'check_out' => (string)$b['check_out'],
+        ];
+    }
+    return $out;
+}
+
 /** The booking (of this company) with the fields shown on the card, or null. */
 function asm_booking(PDO $conn, int $companyId, int $bookingId): ?array
 {
@@ -157,7 +190,126 @@ function asm_detail(PDO $conn, int $companyId, int $bookingId, string $type, ?in
         'videos' => $videos,
         'progress' => ars_move_inspection_progress($conn, $id),
         'chunk_size' => ars_move_inspection_video_chunk_size(),
+        'checkout' => $type === 'out' ? asm_checkout_info($conn, $companyId, $bookingId, $insp) : null,
     ];
+}
+
+/**
+ * What the app shows after a move-out checklist is submitted: whether the guest can be checked out now, and the keys to
+ * count back. Only for a guest who is still checked in; a long stay (or a unit set to use the move-out process) needs
+ * the key return, which this records in the same table as the saifsys Move-Out page.
+ *
+ * @return array<string,mixed>
+ */
+function asm_checkout_info(PDO $conn, int $companyId, int $bookingId, array $insp): array
+{
+    require_once __DIR__ . '/ars_move_process.php';
+    $b = amp_booking($conn, $companyId, $bookingId);
+    $status = (string)($b['status'] ?? '');
+    $today = (new DateTime('now', new DateTimeZone('Asia/Dubai')))->format('Y-m-d');
+    $keys = [];
+    foreach (amp_keys($conn, $companyId, $bookingId) as $k) {
+        if ((int)$k['quantity'] > 0) {
+            $keys[] = ['id' => (int)$k['id'], 'label' => (string)$k['key_label'], 'quantity' => (int)$k['quantity'],
+                       'returned' => $k['returned_qty'] === null ? null : (int)$k['returned_qty'], 'card' => (string)($k['card_numbers'] ?? '')];
+        }
+    }
+    $needsKeys = $b && amp_ready($conn) && amp_process_on($conn, $companyId, $b, 'out');
+    return [
+        'done' => in_array($status, ['checked_out', 'completed'], true),
+        'can' => $status === 'checked_in' && ($insp['status'] ?? '') === 'completed',
+        'actual' => (string)($b['actual_check_out'] ?? ''),
+        'early' => !empty($b['is_early_checkout']),
+        'needs_keys' => $needsKeys,
+        'keys' => $needsKeys ? $keys : [],
+        'today' => $today,
+        'check_in' => (string)($b['check_in'] ?? ''),
+    ];
+}
+
+/**
+ * The guest has left: record the key return (when the stay needs it) and check the guest out on the given day, the same
+ * way the booking page does. Money, damages and charges, the inspection report and the deposit are left to the office.
+ *
+ * @param array<string,mixed> $body  move_out_date (default today), keys {id: returned quantity}, ack_partial
+ * @return array{ok:bool,error?:string,result?:array<string,mixed>}
+ */
+function asm_out_finish(PDO $conn, int $companyId, int $bookingId, ?int $userId, string $staffName, array $body): array
+{
+    require_once __DIR__ . '/ars_move_process.php';
+    require_once __DIR__ . '/ars_checkout.php';
+    $b = amp_booking($conn, $companyId, $bookingId);
+    if (!$b) {
+        return ['ok' => false, 'error' => 'That booking is not there any more.'];
+    }
+    if ($b['status'] !== 'checked_in') {
+        return ['ok' => false, 'error' => 'The guest is ' . str_replace('_', ' ', (string)$b['status']) . ', not checked in.'];
+    }
+    $insp = ars_move_inspection_find($conn, $companyId, $bookingId, 'out');
+    if (!$insp || $insp['status'] !== 'completed') {
+        return ['ok' => false, 'error' => 'Submit the move-out checklist first.'];
+    }
+    $today = (new DateTime('now', new DateTimeZone('Asia/Dubai')))->format('Y-m-d');
+    $date = trim((string)($body['move_out_date'] ?? '')) ?: $today;
+    $d = DateTime::createFromFormat('Y-m-d', $date);
+    if (!$d || $d->format('Y-m-d') !== $date) {
+        return ['ok' => false, 'error' => 'Choose a valid check-out date.'];
+    }
+    if ($date > $today) {
+        return ['ok' => false, 'error' => 'The check-out date cannot be in the future. Check the guest out on the day they leave.'];
+    }
+    if ($date < (string)$b['check_in']) {
+        return ['ok' => false, 'error' => 'The check-out date cannot be before check-in (' . $b['check_in'] . ').'];
+    }
+
+    if (amp_ready($conn) && amp_process_on($conn, $companyId, $b, 'out')) {
+        $rec = amp_record($conn, $companyId, $bookingId, 'out');
+        if (!$rec) {
+            $st = amp_start($conn, $companyId, $b, 'out', $userId);
+            if (!$st['ok']) {
+                return ['ok' => false, 'error' => $st['error']];
+            }
+            $rec = amp_record($conn, $companyId, $bookingId, 'out');
+        }
+        if ($rec && empty($rec['keys_returned'])) {
+            $returned = (array)($body['keys'] ?? []);
+            $u = $conn->prepare('UPDATE ars_move_keys SET returned_qty = ? WHERE id = ? AND company_id = ? AND booking_id = ?');
+            foreach ($returned as $kid => $v) {
+                $v = trim((string)$v);
+                if ($v !== '' && (!ctype_digit($v) || (int)$v > 99)) {
+                    return ['ok' => false, 'error' => 'Enter a returned quantity from 0 to 99.'];
+                }
+                $u->execute([$v === '' ? null : (int)$v, (int)$kid, $companyId, $bookingId]);
+            }
+            $ks = amp_keys_summary(amp_keys($conn, $companyId, $bookingId));
+            if ($ks['pending']) {
+                return ['ok' => false, 'error' => 'Enter how many of each key and card came back (0 if none).'];
+            }
+            if ($ks['missing'] && empty($body['ack_partial'])) {
+                return ['ok' => false, 'error' => 'Not everything was returned (' . implode(', ', $ks['missing']) . '). Confirm the partial return to continue.', 'partial' => true];
+            }
+            $conn->prepare('UPDATE ars_move_outs SET keys_returned = 1, keys_returned_at = NOW(), keys_returned_by = ?, keys_partial_ack = ?, move_out_date = ? WHERE id = ? AND company_id = ?')
+                ->execute([$userId, $ks['missing'] ? 1 : 0, $date, (int)$rec['id'], $companyId]);
+            amp_log($conn, $companyId, $b, 'move_out_keys', 'Keys & access returned (staff app)', $ks['missing'] ? 'Outstanding: ' . implode(', ', $ks['missing']) : '', $userId);
+        }
+    }
+
+    $audit = static function (string $action, string $summary) use ($companyId, $bookingId, $userId, $b, $staffName): void {
+        try {
+            require_once dirname(__DIR__, 3) . '/includes/AuditService.php';
+            AuditService::logEvent([
+                'action' => $action, 'module' => 'ars', 'company_id' => $companyId, 'object_type' => 'ars_bookings',
+                'object_id' => (string)$bookingId, 'object_ref' => (string)($b['booking_number'] ?? ('Booking #' . $bookingId)),
+                'summary' => $summary . ' (staff app: ' . $staffName . ')', 'user_id' => $userId, 'source' => 'user', 'success' => true,
+            ]);
+        } catch (Throwable $ignored) {
+        }
+    };
+    $r = ars_booking_check_out($conn, $companyId, $b, $date, $userId, $audit);
+    if (empty($r['success'])) {
+        return ['ok' => false, 'error' => (string)($r['error'] ?? 'Could not check the guest out.')];
+    }
+    return ['ok' => true, 'result' => $r];
 }
 
 /**

@@ -31,6 +31,19 @@
     total: 'Total',
     statusNames: { pending: 'Pending', confirmed: 'Confirmed', checked_in: 'In the building', checked_out: 'Checked out', completed: 'Completed', cancelled: 'Cancelled', expired: 'Expired' },
     none: 'No move-ins or move-outs are waiting.',
+    pickTitle: 'Move out another unit',
+    pickHint: 'A guest who is not in the list, for example one leaving early.',
+    pickChoose: 'Choose the unit',
+    pickLoading: 'Loading…',
+    pickGo: 'Open the move-out',
+    pickNone: 'No guest is checked in.',
+    coTitle: 'Check the guest out',
+    coDone: function (d, early) { return 'Checked out on ' + d + (early ? ' (early check-out)' : '') + '. The office finishes the rest.'; },
+    coDate: 'Date the guest left',
+    coKeys: 'Keys and cards that came back',
+    coAck: 'Not everything was returned. I confirm the partial return.',
+    coGo: 'Check the guest out',
+    coHint: 'Records the key return and checks the guest out in saifsys. The deposit and any charges stay with the office.',
     retry: 'Try again',
     moveIn: 'Move in',
     moveOut: 'Move out',
@@ -117,6 +130,25 @@
     }).then(S.render);
   }
 
+  function loadPick() {
+    state.pick = state.pick || { open: false, guests: null, sel: '' };
+    return api('/pick-out').then(function (r) { state.pick.guests = r.guests; }, function (e) { state.pick.guests = []; fail(e); }).then(S.render);
+  }
+
+  function pickBlock() {
+    var p = state.pick;
+    var head = '<h2 class="h3 section-title mt-4">' + esc(T.pickTitle) + '</h2>';
+    if (!p || !p.open) {
+      return head + '<div class="card"><div class="secondary">' + esc(T.pickHint) + '</div><div class="mt-3">' + button(T.pickTitle, 'moves:pick-toggle', { variant: 'secondary' }) + '</div></div>';
+    }
+    var opts = [['', p.guests === null ? T.pickLoading : (p.guests.length ? T.pickChoose : T.pickNone)]].concat((p.guests || []).map(function (g) {
+      return [String(g.booking_id), 'Unit ' + g.unit + (g.building ? ' · ' + g.building : '') + ' · ' + g.guest];
+    }));
+    return head + '<div class="card"><select class="field" id="pick-sel">' + opts.map(function (o) {
+      return '<option value="' + esc(o[0]) + '"' + (String(p.sel) === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+    }).join('') + '</select><div class="mt-3">' + button(T.pickGo, 'moves:pick-go', { disabled: !p.sel }) + '</div></div>';
+  }
+
   function loadUnits() {
     if (!signedIn()) return Promise.resolve();
     return api('/units').then(function (r) { state.units = r.units; }, function (e) { state.formError = e.message || T.generic; }).then(S.render);
@@ -176,6 +208,7 @@
       if (!state.list.length) body += '<div class="card mt-3"><div class="body-lg secondary">' + esc(T.none) + '</div></div>';
       if (ins.length) body += '<h2 class="h3 section-title mt-3">' + esc(T.moveIn) + ' (' + ins.length + ')</h2>' + ins.map(moveCard).join('');
       if (outs.length) body += '<h2 class="h3 section-title mt-4">' + esc(T.moveOut) + ' (' + outs.length + ')</h2>' + outs.map(moveCard).join('');
+      body += pickBlock();
     }
     return '<main class="screen">' + S.backBar('core:back', T.title) + '<h1 class="h1 mt-2">' + esc(T.movesTitle) + '</h1><div class="screen-body">' + body + '</div></main>';
   }
@@ -305,6 +338,33 @@
       (kind === 'video' ? '<span class="small" style="position:absolute;left:6px;bottom:4px;color:#fff">' + esc(sizeLabel(f.size)) + '</span>' : '') + '</div>';
   }
 
+  function checkoutCard(d) {
+    var c = d.checkout;
+    if (!c) return '';
+    var head = '<h2 class="h3 section-title mt-4">' + esc(T.coTitle) + '</h2>';
+    if (c.done) return head + '<div class="card" style="background:#DCFCE7;color:#166534">' + esc(T.coDone(c.actual ? day(c.actual) : '', c.early)) + '</div>';
+    if (!c.can) return '';
+    var co = state.co = state.co || { date: '', keys: {}, ack: false };
+    var date = co.date || c.today;
+    var h = head + '<div class="card"><div class="small secondary">' + esc(T.coHint) + '</div>' +
+      '<label class="small secondary mt-3" style="display:block" for="co-date">' + esc(T.coDate) + '</label>' +
+      '<input class="field" id="co-date" type="date" value="' + esc(date) + '" min="' + esc(c.check_in) + '" max="' + esc(c.today) + '">';
+    if (c.needs_keys && c.keys.length) {
+      h += '<div class="small secondary mt-3">' + esc(T.coKeys) + '</div>';
+      c.keys.forEach(function (k) {
+        var v = Object.prototype.hasOwnProperty.call(co.keys, k.id) ? co.keys[k.id] : (k.returned !== null ? k.returned : k.quantity);
+        h += '<div class="row mt-2" style="gap:8px;align-items:center"><span class="grow">' + esc(k.label) + ' <span class="muted">(of ' + k.quantity + ')</span></span>' +
+          '<input class="field" style="width:80px" id="co-key-' + k.id + '" type="number" inputmode="numeric" min="0" max="99" value="' + esc(v) + '"></div>';
+      });
+      var partial = c.keys.some(function (k) {
+        var v = Object.prototype.hasOwnProperty.call(co.keys, k.id) ? co.keys[k.id] : (k.returned !== null ? k.returned : k.quantity);
+        return Number(v) < k.quantity;
+      });
+      if (partial) h += '<label class="row mt-3" style="gap:8px;align-items:center"><input type="checkbox" id="co-ack"' + (co.ack ? ' checked' : '') + '> <span class="small">' + esc(T.coAck) + '</span></label>';
+    }
+    return h + '<div class="mt-3">' + button(T.coGo, 'moves:checkout', { disabled: !!state.busy }) + '</div></div>';
+  }
+
   function renderMove(route) {
     var m = { booking_id: route.booking, type: route.type };
     var d = state.detail && state.detailKey === keyOf(m) ? state.detail : null;
@@ -324,6 +384,8 @@
     var body = '<div class="card"><div class="h3">Unit ' + esc(d.unit) + (d.building ? ' · ' + esc(d.building) : '') + '</div>' +
       '<div class="secondary">' + esc(d.guest) + '</div><div class="small muted">' + esc(d.booking_number) + ' · ' + esc(day(d.date)) + ' · ' + esc(T.inProgress(p.done, p.total)) + '</div></div>';
     if (locked) body += '<div class="card mt-3" style="background:#DCFCE7;color:#166534">' + esc(T.submittedBy(d.completed_by || '', stamp(d.completed_at))) + '</div>';
+
+    if (locked && d.type === 'out') body += checkoutCard(d);
 
     body += guestIdCard(d, locked);
 
@@ -563,6 +625,36 @@
         S.go({ app: 'moves', view: 'move', booking: m.booking_id, type: m.type });
         break;
       }
+      case 'checkout': {
+        var cd = state.detail && state.detail.checkout;
+        if (!cd) break;
+        var co = state.co || { date: '', keys: {}, ack: false };
+        var keys = {};
+        (cd.keys || []).forEach(function (k) {
+          var inp = document.getElementById('co-key-' + k.id);
+          keys[k.id] = inp ? inp.value : (k.returned !== null ? k.returned : k.quantity);
+        });
+        var dateEl = document.getElementById('co-date');
+        var ackEl = document.getElementById('co-ack');
+        state.busy = '…';
+        S.render();
+        api(movePath(state.detail) + '/checkout', { method: 'POST', json: { move_out_date: dateEl ? dateEl.value : co.date, keys: keys, ack_partial: !!(ackEl && ackEl.checked) } }).then(function () {
+          state.busy = ''; state.co = null; S.toast('Checked out.'); state.list = null; refreshDetail(); load();
+        }, function (e) { state.busy = ''; state.co = { date: dateEl ? dateEl.value : '', keys: keys, ack: !!(ackEl && ackEl.checked) }; fail(e); S.render(); });
+        break;
+      }
+      case 'pick-toggle':
+        state.pick = state.pick || { open: false, guests: null, sel: '' };
+        state.pick.open = true;
+        if (state.pick.guests === null) loadPick(); else S.render();
+        break;
+      case 'pick-go': {
+        var sel = state.pick && Number(state.pick.sel);
+        if (!sel) break;
+        state.detail = null; state.detailError = null; state.busy = ''; state.notes = null; state.gid = null;
+        S.go({ app: 'moves', view: 'move', booking: sel, type: 'out' });
+        break;
+      }
       case 'tick': {
         var it = itemById(Number(el.getAttribute('data-id')));
         if (it) saveItem(it, !it.done);
@@ -597,6 +689,7 @@
             api(movePath(state.detail) + '/submit', { method: 'POST', json: {} }).then(function () {
               S.toast(T.submitted + '.');
               state.list = null;
+              if (state.detail && state.detail.type === 'out') { refreshDetail(); load(); return; }
               S.go({ app: 'moves', view: 'moves' }, true);
               load();
             }, fail);
@@ -610,6 +703,14 @@
   function input(e) {
     var t = e.target;
     if (t.id === 'mv-notes') state.notes = t.value;
+    if (t.id === 'pick-sel' && state.pick) { state.pick.sel = t.value; S.render(); return; }
+    if (/^co-/.test(t.id || '')) {
+      var cs = state.co = state.co || { date: '', keys: {}, ack: false };
+      if (t.id === 'co-date') cs.date = t.value;
+      else if (t.id === 'co-ack') cs.ack = t.checked;
+      else { var ck = /^co-key-(\d+)$/.exec(t.id); if (ck) { cs.keys[ck[1]] = t.value; if (e.type === 'change') S.render(); } }
+      return;
+    }
     var gi = /^gid-(\w+)$/.exec(t.id || '');
     if (gi) { state.gid = state.gid || {}; state.gid[gi[1]] = t.value; if (gi[1] === 'id_type') S.render(); return; }
     var nb = /^nb-(\w+)$/.exec(t.id || '');
@@ -622,7 +723,7 @@
 
   // A remark typed on an item is saved when the person leaves the box (only for an item already ticked, or on the next tick).
   function change(e) {
-    if (/^(nb|gid)-/.test(e.target.id || '')) { input(e); return; }
+    if (/^(nb|gid|pick|co)-/.test(e.target.id || '')) { input(e); return; }
     var m = /^mv-rem-(\d+)$/.exec(e.target.id || '');
     if (!m) return;
     var it = itemById(Number(m[1]));
@@ -640,7 +741,7 @@
       load();
     },
     beforeSignOut: function () {
-      state.list = null; state.detail = null; state.notes = null; state.busy = ''; state.form = null; state.done = null; state.units = null;
+      state.list = null; state.detail = null; state.notes = null; state.busy = ''; state.form = null; state.done = null; state.units = null; state.pick = null; state.co = null;
     },
     tileStatus: function () {
       var open = (state.list || []).filter(function (m) { return m.status !== 'completed'; }).length;
