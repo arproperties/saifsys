@@ -68,7 +68,7 @@ try {
 }
 
 header('Content-Type: application/pdf');
-header('Content-Disposition: attachment; filename="' . str_replace('"', '', $file['filename']) . '"');
+header('Content-Disposition: ' . (!empty($_GET['inline']) ? 'inline' : 'attachment') . '; filename="' . str_replace('"', '', $file['filename']) . '"');
 header('Content-Length: ' . strlen($file['bytes']));
 header('Cache-Control: private, max-age=600');
 header('X-Content-Type-Options: nosniff');

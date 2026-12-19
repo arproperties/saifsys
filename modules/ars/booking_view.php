@@ -12,6 +12,10 @@ require_once __DIR__ . '/includes/ars_activity.php';
 require_once __DIR__ . '/includes/ars_early_checkout.php';
 require_once __DIR__ . '/includes/ars_payment_plan.php';
 require_once __DIR__ . '/includes/ars_booking_balance.php';
+require_once __DIR__ . '/includes/ars_permissions.php';
+require_once __DIR__ . '/includes/ars_booking_status.php';
+require_once __DIR__ . '/includes/ars_money_story.php';
+require_once __DIR__ . '/includes/ars_calendar_info.php';
 ars_deposit_ensure_schema($conn);
 ars_early_checkout_ensure_schema($conn);
 
@@ -891,6 +895,33 @@ document.addEventListener('DOMContentLoaded', function () {
             <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                 <span><i class="bi bi-person-badge me-2"></i>Stay &amp; guest</span>
                 <div class="d-flex align-items-center gap-1 flex-wrap">
+                    <?php
+                    // The day the guest said they leave early (set on the Extend tab). Planned only; the dates and invoices are unchanged.
+                    $leavingNote = null;
+                    $leavingDate = ars_leaving_on_get($conn, $arsCompanyId, (int)$booking['id']);
+                    if ($leavingDate !== '' && in_array(strtolower((string)$booking['status']), ['confirmed', 'checked_in', 'checked-in'], true) && !ars_booking_is_early_checkout($booking)) {
+                        $leavingNote = [
+                            'date' => date('d M Y', strtotime($leavingDate)),
+                            'nights' => max(0, (int)round((strtotime((string)$booking['check_out']) - strtotime($leavingDate)) / 86400)),
+                            'passed' => $leavingDate < date('Y-m-d'),
+                        ];
+                    }
+                    // Renewing or vacant: the same choice as the Renewal column in the calendar's Upcoming vacancies.
+                    $renewChoice = ars_booking_choice_map($conn, $arsCompanyId, [(int)$booking['id']])[(int)$booking['id']] ?? '';
+                    $renewCan = (ars_user_has_core($conn) || ars_user_has_ops($conn))
+                        && in_array(strtolower((string)$booking['status']), ['confirmed', 'checked_in', 'checked-in', 'pending'], true);
+                    if ($renewCan || $renewChoice !== ''):
+                    ?>
+                    <?php if ($renewCan): ?>
+                    <select id="renewChoiceSel" class="ars-renew-tag ars-renew-tag--<?= h($renewChoice !== '' ? $renewChoice : 'none') ?>" aria-label="Renewing or vacant" title="Renewing or vacant: also shown in the calendar's Upcoming vacancies">
+                        <option value=""<?= $renewChoice === '' ? ' selected' : '' ?>>Renewal: not set</option>
+                        <option value="renewing"<?= $renewChoice === 'renewing' ? ' selected' : '' ?>>Renewing</option>
+                        <option value="vacant"<?= $renewChoice === 'vacant' ? ' selected' : '' ?>>Vacant</option>
+                    </select>
+                    <?php else: ?>
+                    <span class="ars-renew-tag ars-renew-tag--<?= h($renewChoice) ?>"><?= $renewChoice === 'vacant' ? 'Vacant' : 'Renewing' ?></span>
+                    <?php endif; ?>
+                    <?php endif; ?>
                     <?php if (!empty($booking['is_historical'])): ?>
                     <span class="badge bg-secondary">Historical</span>
                     <?php endif; ?>
@@ -922,6 +953,9 @@ document.addEventListener('DOMContentLoaded', function () {
                       <?= h($booking['check_out']) ?>
                       <?php if ($booking['status'] === 'pending' && !$finLocked): ?>
                         <button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-bs-toggle="modal" data-bs-target="#editStayDatesModal">Edit</button>
+                      <?php endif; ?>
+                      <?php if ($leavingNote): ?>
+                      <div class="mt-1"><span class="badge bg-warning text-dark"><i class="bi bi-box-arrow-right me-1"></i>Leaving on <?= h($leavingNote['date']) ?></span></div>
                       <?php endif; ?>
                       <?php if (ars_booking_is_early_checkout($booking)): ?>
                         <div class="mt-1">
@@ -978,9 +1012,127 @@ document.addEventListener('DOMContentLoaded', function () {
                     <?php if ($booking['internal_notes']): ?>
                     <div class="col-12"><strong class="text-muted d-block small">Internal Notes</strong><?= nl2br(h($booking['internal_notes'])) ?></div>
                     <?php endif; ?>
+                    <?php
+                    // Stay type shown on the calendar (M monthly, N night stay): the office's choice, else automatic.
+                    $stayCan = ars_user_has_core($conn) || ars_user_has_ops($conn);
+                    $typeSet = ars_booking_staytype_map($conn, $arsCompanyId, [(int)$booking['id']])[(int)$booking['id']] ?? '';
+                    $typeAuto = ars_cal_stay_type_auto($booking);
+                    $typeLabel = ars_cal_stay_type_labels();
+                    ?>
+                    <div class="col-12 col-md-4"><strong class="text-muted d-block small">Stay type</strong>
+                      <?php if ($stayCan): ?>
+                        <select id="stayTypeSel" class="form-select form-select-sm">
+                          <option value=""<?= $typeSet === '' ? ' selected' : '' ?>>Automatic (<?= h($typeLabel[$typeAuto]) ?>)</option>
+                          <option value="monthly"<?= $typeSet === 'monthly' ? ' selected' : '' ?>>M &middot; Monthly</option>
+                          <option value="nightly"<?= $typeSet === 'nightly' ? ' selected' : '' ?>>N &middot; Night stay</option>
+                        </select>
+                        <div class="small text-muted mt-1" id="stayTypeMsg" aria-live="polite">Shown on the calendar bar.</div>
+                      <?php else: ?>
+                        <?= h($typeLabel[$typeSet !== '' ? $typeSet : $typeAuto]) ?>
+                      <?php endif; ?>
+                    </div>
+                    <?php $contractNow = ars_contract_status_get($conn, $arsCompanyId, (int)$booking['id']); ?>
+                    <div class="col-12 col-md-4"><strong class="text-muted d-block small">Contract status</strong>
+                      <?php if ($stayCan): ?>
+                        <select id="contractStatusSel" class="form-select form-select-sm">
+                          <option value=""<?= $contractNow['status'] === '' ? ' selected' : '' ?>>Not sent</option>
+                          <?php foreach (ars_contract_statuses() as $ck => $cl): ?>
+                          <option value="<?= h($ck) ?>"<?= $contractNow['status'] === $ck ? ' selected' : '' ?>><?= h($cl) ?></option>
+                          <?php endforeach; ?>
+                        </select>
+                        <div class="small text-muted mt-1" id="contractStatusMsg" aria-live="polite"><?= $contractNow['status'] !== '' && $contractNow['at'] !== '' ? h(($contractNow['by'] !== '' ? $contractNow['by'] . ' · ' : '') . date('j M Y, H:i', strtotime($contractNow['at']))) : 'Sent, signed by the tenant, or signed by both parties.' ?></div>
+                      <?php else: ?>
+                        <?= h($contractNow['status'] !== '' ? ars_contract_statuses()[$contractNow['status']] : 'Not sent') ?>
+                      <?php endif; ?>
+                    </div>
                 </div>
             </div>
         </div>
+
+        <!-- Latest status: one line the office keeps up to date (saved on its own, not part of the timeline) -->
+        <?php
+        $latestStatus = ars_booking_status_get($conn, $arsCompanyId, (int)$booking['id']);
+        $canStatus = ars_user_has_core($conn) || ars_user_has_ops($conn);
+        ?>
+        <div class="ars-card mb-4" id="latest-status-card">
+            <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span><i class="bi bi-chat-square-text me-2"></i>Latest status</span>
+                <small class="text-muted" id="latestStatusMeta"><?= $latestStatus ? h(($latestStatus['by'] !== '' ? $latestStatus['by'] . ' · ' : '') . date('j M Y, H:i', strtotime($latestStatus['at']))) : 'Not written yet' ?></small>
+            </div>
+            <div class="card-body">
+                <?php if ($canStatus): ?>
+                <textarea id="latestStatusText" class="form-control" rows="2" maxlength="500"
+                          placeholder="Write the latest status, for example: guest will pay on Sunday, waiting for the renewal contract..."><?= h($latestStatus['text'] ?? '') ?></textarea>
+                <div class="d-flex justify-content-between align-items-center mt-2">
+                    <small class="text-muted" id="latestStatusMsg" aria-live="polite">Shown on the calendar when you hover the booking.</small>
+                    <button type="button" class="btn btn-ars btn-sm" id="latestStatusSave"><i class="bi bi-check2 me-1"></i>Save status</button>
+                </div>
+                <?php else: ?>
+                <div><?= $latestStatus ? nl2br(h($latestStatus['text'])) : '<span class="text-muted">No status written yet.</span>' ?></div>
+                <?php endif; ?>
+            </div>
+        </div>
+        <?php if ($canStatus): ?>
+        <script>
+        (function () {
+            var csSel = document.getElementById('contractStatusSel');
+            if (csSel) {
+                csSel.addEventListener('change', function () {
+                    var meta = document.querySelector('meta[name="csrf-token"]');
+                    var fd = new FormData();
+                    fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+                    fd.append('action', 'contract_status');
+                    fd.append('booking_id', <?= (int)$booking['id'] ?>);
+                    fd.append('contract_status', csSel.value);
+                    var cm = document.getElementById('contractStatusMsg');
+                    cm.textContent = 'Saving...';
+                    fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                        .then(function (r) { return r.json(); })
+                        .then(function (d) { cm.textContent = d.success ? (d.status ? 'Saved · ' + (d.by ? d.by + ' · ' : '') + d.at : 'Saved.') : (d.error || 'Could not save.'); })
+                        .catch(function () { cm.textContent = 'Could not save.'; });
+                });
+            }
+            var typeSel = document.getElementById('stayTypeSel');
+            if (typeSel) {
+                typeSel.addEventListener('change', function () {
+                    var meta = document.querySelector('meta[name="csrf-token"]');
+                    var fd = new FormData();
+                    fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+                    fd.append('action', 'stay_type');
+                    fd.append('booking_id', <?= (int)$booking['id'] ?>);
+                    fd.append('stay_type', typeSel.value);
+                    var tm = document.getElementById('stayTypeMsg');
+                    tm.textContent = 'Saving...';
+                    fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                        .then(function (r) { return r.json(); })
+                        .then(function (d) { tm.textContent = d.success ? 'Saved. The calendar shows it now.' : (d.error || 'Could not save.'); })
+                        .catch(function () { tm.textContent = 'Could not save.'; });
+                });
+            }
+            var btn = document.getElementById('latestStatusSave');
+            if (!btn) { return; }
+            btn.addEventListener('click', function () {
+                var meta = document.querySelector('meta[name="csrf-token"]');
+                var fd = new FormData();
+                fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+                fd.append('booking_id', <?= (int)$booking['id'] ?>);
+                fd.append('status_text', document.getElementById('latestStatusText').value);
+                var msg = document.getElementById('latestStatusMsg');
+                btn.disabled = true; msg.textContent = 'Saving...';
+                fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        btn.disabled = false;
+                        if (!d.success) { msg.textContent = d.error || 'Could not save.'; return; }
+                        document.getElementById('latestStatusText').value = d.text;
+                        document.getElementById('latestStatusMeta').textContent = d.text === '' ? 'Cleared' : (d.by ? d.by + ' · ' : '') + d.at;
+                        msg.textContent = 'Saved.';
+                    })
+                    .catch(function () { btn.disabled = false; msg.textContent = 'Could not save.'; });
+            });
+        })();
+        </script>
+        <?php endif; ?>
 
         <!-- Status Actions (duplicate kept for overview scroll context; primary actions live in sticky identity) -->
         <?php if (!in_array($booking['status'], ['completed','cancelled','expired'])): ?>
@@ -1828,6 +1980,73 @@ echo $arsWsLifecycleHtml;
             </div>
             <?php endif; ?>
         </div>
+
+        <!-- Early check-out: the guest leaves before the planned check-out. It uses the same Check Out step as the
+             header button (so the same rules apply); the planned dates and the invoices are left as they are. -->
+        <?php
+        $exitEarlyDone = ars_booking_is_early_checkout($booking);
+        $exitEarlyCan = $booking['status'] === 'checked_in' && (string)$booking['check_out'] > date('Y-m-d');
+        ?>
+        <?php if ($exitEarlyDone || $exitEarlyCan): ?>
+        <div class="ars-card mb-4" id="early-checkout-card">
+            <div class="card-header"><i class="bi bi-box-arrow-right me-2"></i>Early check-out</div>
+            <div class="card-body">
+                <?php if ($exitEarlyDone): ?>
+                <p class="mb-1"><span class="badge bg-warning text-dark">Early check-out</span>
+                    The guest left on <strong><?= h(date('d M Y', strtotime((string)($booking['actual_check_out'] ?: $booking['check_out'])))) ?></strong>,
+                    before the planned check-out of <strong><?= h(date('d M Y', strtotime((string)$booking['check_out']))) ?></strong>.</p>
+                <p class="small text-muted mb-0">Nights billed after the guest left show under Pricing Summary &rarr; Unused after early check-out, where you cancel them with a credit note or keep them as a charge.</p>
+                <?php else: ?>
+                <p class="mb-2">The guest is leaving before <strong><?= h(date('d M Y', strtotime((string)$booking['check_out']))) ?></strong>?
+                    Record the day they leave. The planned dates and the invoices are not changed.</p>
+                <?php $leavingOn = ars_leaving_on_get($conn, $arsCompanyId, (int)$booking['id']); ?>
+                <div class="mb-3 pb-3 border-bottom">
+                    <label class="form-label small fw-semibold mb-1" for="leavingOnInput">Leaving on (planned)</label>
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <input type="date" id="leavingOnInput" class="form-control form-control-sm" style="max-width:11rem;"
+                               value="<?= h($leavingOn) ?>" min="<?= h(date('Y-m-d')) ?>" max="<?= h(date('Y-m-d', strtotime((string)$booking['check_out'] . ' -1 day'))) ?>"<?= $canStatus ? '' : ' disabled' ?>>
+                        <?php if ($canStatus): ?>
+                        <button type="button" class="btn btn-outline-primary btn-sm" id="leavingOnSave">Save date</button>
+                        <button type="button" class="btn btn-link btn-sm text-muted" id="leavingOnClear"<?= $leavingOn === '' ? ' style="display:none"' : '' ?>>Clear</button>
+                        <?php endif; ?>
+                        <span class="small text-muted" id="leavingOnMsg"><?= $leavingOn !== '' ? 'The guest has said they leave on ' . h(date('d M Y', strtotime($leavingOn))) . '.' : 'Not set.' ?></span>
+                    </div>
+                    <div class="small text-muted mt-1">A reminder only. It shows on this booking and on the calendar. Nothing else changes.</div>
+                </div>
+                <button type="button" class="btn btn-info btn-sm text-white" data-ars-action="checkout"><i class="bi bi-box-arrow-right me-1"></i>Early check-out</button>
+                <p class="small text-muted mt-2 mb-0">The date can be today or an earlier day, never a future day. Do it on the day the guest leaves. Any unpaid nights after that day then need a decision: cancel them with a credit note, or keep them as a charge. A long stay is checked out through the Move-Out steps (key return) first.</p>
+                <?php endif; ?>
+            </div>
+        </div>
+        <?php endif; ?>
+        <?php if ($exitEarlyCan && $canStatus): ?>
+        <script>
+        (function () {
+            var inp = document.getElementById('leavingOnInput'), msg = document.getElementById('leavingOnMsg'),
+                clr = document.getElementById('leavingOnClear');
+            function send(val) {
+                var meta = document.querySelector('meta[name="csrf-token"]');
+                var fd = new FormData();
+                fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+                fd.append('action', 'leaving_on');
+                fd.append('booking_id', <?= (int)$booking['id'] ?>);
+                fd.append('leaving_on', val);
+                msg.textContent = 'Saving...';
+                fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (!d.success) { msg.textContent = d.error || 'Could not save.'; return; }
+                        msg.textContent = d.leaving_on ? 'Saved. The guest leaves on ' + d.label + '.' : 'Cleared.';
+                        clr.style.display = d.leaving_on ? '' : 'none';
+                        if (!d.leaving_on) { inp.value = ''; }
+                    })
+                    .catch(function () { msg.textContent = 'Could not save.'; });
+            }
+            document.getElementById('leavingOnSave').addEventListener('click', function () { send(inp.value); });
+            clr.addEventListener('click', function () { send(''); });
+        })();
+        </script>
+        <?php endif; ?>
         </div>
         </section>
 
@@ -1929,6 +2148,10 @@ echo $arsWsLifecycleHtml;
                                     <div class="ars-udoc-actions-row">
                                         <?php if ($item['view_url'] !== ''): ?>
                                         <a class="btn btn-sm btn-ars-outline" href="<?= h($item['view_url']) ?>">View</a>
+                                        <?php elseif ($item['download_url'] !== '' && $item['available']
+                                            && ($item['kind'] !== 'upload' || preg_match('/\.(pdf|jpe?g|png|webp|gif)$/i', (string)$item['title']))): ?>
+                                        <?php /* uploads that a browser can show, and generated PDFs, open in a new tab */ ?>
+                                        <a class="btn btn-sm btn-ars-outline" href="<?= h($item['download_url']) ?>&amp;inline=1" target="_blank" rel="noopener">View</a>
                                         <?php endif; ?>
                                         <?php if ($item['download_url'] !== '' && $item['available']): ?>
                                         <a class="btn btn-sm btn-ars-outline" href="<?= h($item['download_url']) ?>" target="_blank" rel="noopener"><?= $item['kind'] === 'upload' ? 'Download' : 'PDF' ?></a>
@@ -2042,6 +2265,138 @@ echo $arsWsLifecycleHtml;
         </section>
     </div>
 
+    <?php
+    // "How is this calculated?" popup: today's balance and due now in plain steps, and what an early check-out would change.
+    $calcReceived = $tableHasManualTotal ? $tableReceived : $paidOnStay;
+    $calcInst = [];
+    if ($planSchedule) {
+        foreach ($planSchedule['instalments'] as $ci) {
+            $calcInst[] = ['due' => date('d M Y', strtotime((string)$ci['due_date'])), 'amount' => (float)$ci['amount'],
+                'unpaid' => (float)$ci['unpaid'], 'state' => (string)$ci['state']];
+        }
+    }
+    $calcDay = '';
+    if (!empty($booking['is_early_checkout']) && !empty($booking['actual_check_out'])) {
+        $calcDay = substr((string)$booking['actual_check_out'], 0, 10);
+    } elseif (!empty($leavingDate)) {
+        $calcDay = (string)$leavingDate;
+    }
+    ?>
+    <div class="modal fade" id="howCalcModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title"><i class="bi bi-calculator me-2"></i>How the balance is worked out</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body small">
+                    <div class="fw-semibold mb-1">1. Where the booking stands today</div>
+                    <table class="table table-sm mb-3">
+                        <tr><td>Total amount (all invoices, less credit notes)</td><td class="text-end ars-tabular">AED <?= number_format($stayTotal, 2) ?></td></tr>
+                        <tr><td>Received</td><td class="text-end ars-tabular text-success">&minus; AED <?= number_format($calcReceived, 2) ?></td></tr>
+                        <tr class="fw-semibold"><td>Balance (whole stay)</td><td class="text-end ars-tabular">AED <?= number_format($balanceDue, 2) ?></td></tr>
+                    </table>
+
+                    <div class="fw-semibold mb-1">2. What is due now</div>
+                    <?php if ($calcInst): ?>
+                    <p class="mb-1">This booking pays month by month. A month counts as due once its date has come. Months not yet due wait.</p>
+                    <table class="table table-sm mb-1">
+                        <thead><tr><th>Due date</th><th class="text-end">Amount</th><th class="text-end">Unpaid</th><th>Status</th></tr></thead>
+                        <tbody>
+                        <?php $calcStateLabel = ['paid' => 'Paid', 'overdue' => 'Due now', 'due' => 'Due now', 'upcoming' => 'Not yet due', 'after_checkout' => 'After check-out']; ?>
+                        <?php foreach ($calcInst as $ci): ?>
+                        <tr<?= in_array($ci['state'], ['overdue', 'due'], true) ? ' class="table-warning"' : '' ?>>
+                            <td><?= h($ci['due']) ?></td>
+                            <td class="text-end ars-tabular"><?= number_format($ci['amount'], 2) ?></td>
+                            <td class="text-end ars-tabular"><?= number_format($ci['unpaid'], 2) ?></td>
+                            <td><?= h($calcStateLabel[$ci['state']] ?? ucfirst($ci['state'])) ?></td>
+                        </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                    <p class="mb-3"><strong>Due now = AED <?= number_format($dueNow, 2) ?></strong> (the unpaid part of the months marked "Due now").</p>
+                    <?php else: ?>
+                    <p class="mb-3">There is no monthly plan, so the whole balance is due now: <strong>AED <?= number_format($dueNow, 2) ?></strong>.</p>
+                    <?php endif; ?>
+
+                    <?php if ($canStatus): ?>
+                    <div class="fw-semibold mb-1">3. If the guest leaves early</div>
+                    <p class="mb-2">Pick the day the guest leaves to see what happens. Nothing is saved.</p>
+                    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                        <input type="date" id="calcDay" class="form-control form-control-sm" style="max-width:11rem;" value="<?= h($calcDay) ?>"
+                               min="<?= h(date('Y-m-d', strtotime((string)$booking['check_in'] . ' +1 day'))) ?>" max="<?= h(date('Y-m-d', strtotime((string)$booking['check_out'] . ' -1 day'))) ?>">
+                        <button type="button" class="btn btn-outline-primary btn-sm" id="calcGo">Show</button>
+                    </div>
+                    <div id="calcOut" class="small"></div>
+                    <?php endif; ?>
+                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Close</button></div>
+            </div>
+        </div>
+    </div>
+    <?php if ($canStatus): ?>
+    <script>
+    (function () {
+        var inst = <?= json_encode($calcInst) ?>, balance = <?= json_encode(round((float)$balanceDue, 2)) ?>, dueNowToday = <?= json_encode(round((float)$dueNow, 2)) ?>;
+        var checkOut = <?= json_encode((string)$booking['check_out']) ?>;
+        var go = document.getElementById('calcGo'), dayEl = document.getElementById('calcDay'), out = document.getElementById('calcOut');
+        if (!go) { return; }
+        function money(v) { return 'AED ' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+        function esc(t) { var d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
+        function show() {
+            if (!dayEl.value) { out.textContent = 'Pick a day first.'; return; }
+            var meta = document.querySelector('meta[name="csrf-token"]');
+            var fd = new FormData();
+            fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+            fd.append('action', 'early_calc');
+            fd.append('booking_id', <?= (int)$booking['id'] ?>);
+            fd.append('date', dayEl.value);
+            out.textContent = 'Calculating...';
+            fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d.success) { out.textContent = d.error || 'Could not calculate.'; return; }
+                    var h = '<p class="mb-1">The guest stays <strong>' + d.nights_stayed + ' nights</strong> and <strong>' + d.nights_unused + ' nights</strong> (to ' + esc(checkOut) + ') are not used.</p>';
+                    if (d.decision) {
+                        h += '<p class="mb-0">The office has already decided on these nights: ' + (d.decision === 'keep' ? 'kept as a charge' : 'cancelled with a credit note') + ' (' + money(d.decided_amount) + ').</p>';
+                        out.innerHTML = h; return;
+                    }
+                    if (d.amount < 0.01) {
+                        h += '<p class="mb-0">Nothing unpaid is left for those nights, so there is nothing to cancel. Money already paid is not refunded.</p>';
+                        out.innerHTML = h; return;
+                    }
+                    h += '<table class="table table-sm mb-2"><thead><tr><th>Invoice</th><th class="text-end">Nights not used</th><th class="text-end">Unpaid for them</th></tr></thead><tbody>';
+                    d.parts.forEach(function (p) { h += '<tr><td>' + esc(p.number) + '</td><td class="text-end">' + p.unused_nights + '</td><td class="text-end ars-tabular">' + money(p.amount) + '</td></tr>'; });
+                    h += '</tbody></table>';
+                    // The last unpaid months, whole months only, move to "after check-out" (same rule as the page).
+                    var left = d.amount, cancelled = [], dueNow = 0;
+                    for (var i = inst.length - 1; i >= 0 && left > 0.009; i--) {
+                        if (inst[i].state === 'paid' || inst[i].unpaid < 0.01) { continue; }
+                        if (inst[i].unpaid > left + 0.009) { break; }
+                        cancelled.push(i); left = Math.round((left - inst[i].unpaid) * 100) / 100;
+                    }
+                    inst.forEach(function (x, i) { if (cancelled.indexOf(i) < 0 && (x.state === 'overdue' || x.state === 'due')) { dueNow += x.unpaid; } });
+                    h += '<table class="table table-sm mb-2">';
+                    h += '<tr><td>Balance today</td><td class="text-end ars-tabular">' + money(balance) + '</td></tr>';
+                    h += '<tr><td>Unpaid for the unused nights (cancelled with a credit note)</td><td class="text-end ars-tabular">&minus; ' + money(d.amount) + '</td></tr>';
+                    h += '<tr class="fw-semibold"><td>Balance after</td><td class="text-end ars-tabular">' + money(Math.max(0, balance - d.amount)) + '</td></tr></table>';
+                    if (inst.length) {
+                        h += '<p class="mb-1">Due now after check-out: <strong>' + money(inst.length ? dueNow : Math.max(0, balance - d.amount)) + '</strong> (today ' + money(dueNowToday) + ').';
+                        if (cancelled.length) { h += ' Months removed from the plan: ' + cancelled.map(function (i) { return esc(inst[i].due); }).reverse().join(', ') + '.'; }
+                        h += '</p>';
+                    }
+                    h += '<p class="text-muted mb-0">Money already paid is not refunded. The unpaid part is cancelled only when the office picks "Cancel" at check-out. If it picks "Keep", the guest still owes it.</p>';
+                    out.innerHTML = h;
+                })
+                .catch(function () { out.textContent = 'Could not calculate.'; });
+        }
+        go.addEventListener('click', show);
+        var modal = document.getElementById('howCalcModal');
+        modal.addEventListener('shown.bs.modal', function () { if (dayEl.value && !out.innerHTML) { show(); } });
+    })();
+    </script>
+    <?php endif; ?>
+
     <!-- Right: Quick Actions + Pricing Summary -->
     <div class="col-lg-4">
         <div class="ars-ws-rail">
@@ -2073,8 +2428,55 @@ echo $arsWsLifecycleHtml;
             </div>
         </div>
 
+        <style>
+        .ars-renew-tag { border: 1px solid #cbd5e1; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; background: #f1f5f9; color: #475569; cursor: pointer; }
+        .ars-renew-tag--renewing { background: #d1fae5; color: #065f46; border-color: #6ee7b7; }
+        .ars-renew-tag--vacant { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+        span.ars-renew-tag { cursor: default; }
+        .ars-money-group { margin-top: 2px; }
+        .ars-money-line { display: flex; align-items: baseline; gap: 6px; padding: 1px 0 1px 2px; line-height: 1.35; }
+        .ars-money-ico { width: 10px; font-size: 8px; text-align: center; flex: 0 0 10px; }
+        .ars-money-date { flex: 0 0 44px; color: #6b7280; }
+        .ars-money-text { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+        .ars-money-line .ars-tabular { flex: 0 0 auto; white-space: nowrap; padding-left: 6px; }
+        .ars-money-note { margin-left: 2px; }
+        .ars-money-last { margin: 2px 0 0 2px; }
+        .ars-money-more { display: inline-block; margin: 2px 0 0 2px; }
+        </style>
+        <script>
+        (function () {
+            var sel = document.getElementById('renewChoiceSel');
+            if (!sel) { return; }
+            sel.addEventListener('change', function () {
+                var meta = document.querySelector('meta[name="csrf-token"]');
+                var fd = new FormData();
+                fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+                fd.append('action', 'choice');
+                fd.append('booking_id', <?= (int)$booking['id'] ?>);
+                fd.append('choice', sel.value);
+                var v = sel.value;
+                fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (d.success) { sel.className = 'ars-renew-tag ars-renew-tag--' + (v || 'none'); }
+                        else { alert(d.error || 'Could not save.'); }
+                    })
+                    .catch(function () { alert('Could not save.'); });
+            });
+        })();
+        document.addEventListener('click', function (e) {
+            var a = e.target.closest ? e.target.closest('.ars-money-more') : null;
+            if (!a) { return; }
+            e.preventDefault();
+            a.parentNode.querySelectorAll('[data-money-extra]').forEach(function (el) { el.classList.remove('d-none'); });
+            a.remove();
+        });
+        </script>
         <div class="ars-card ars-sticky-card ars-ws-pricing">
-            <div class="card-header"><i class="bi bi-calculator me-2"></i>Pricing Summary</div>
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-calculator me-2"></i>Pricing Summary</span>
+                <a href="#" class="small fw-normal" data-bs-toggle="modal" data-bs-target="#howCalcModal"><i class="bi bi-info-circle me-1"></i>How is this calculated?</a>
+            </div>
             <div class="card-body">
                 <?php
                 $rulesApplied = [];
@@ -2096,17 +2498,45 @@ echo $arsWsLifecycleHtml;
                 $allocatedAmount = round($stayTotal - $balanceDue, 2);
                 $unappliedAmount = round($paidOnStay - $allocatedAmount, 2);
                 ?>
-                <div class="d-flex justify-content-between align-items-baseline fw-bold mb-3">
+                <?php
+                // Detail lines under the totals: what was invoiced and received, and when.
+                $moneyStory = ars_money_story($financialDocs, $payments, (float)$balanceDue);
+                $moneyDocLines = [];
+                foreach ($moneyStory['docs'] as $md) {
+                    $moneyDocLines[] = ['kind' => $md['credit'] ? 'credit' : 'invoice', 'date' => $md['date'],
+                        'text' => ($md['credit'] ? 'Credit note' : 'Invoiced') . ' · ' . ($md['credit'] ? '' : $md['label']) . ($md['number'] !== '' && $md['credit'] ? $md['number'] : ''),
+                        'amount' => $md['amount'], 'href' => $md['id'] > 0 ? 'financial_document_view.php?id=' . $md['id'] : null];
+                }
+                $moneyPayLines = [];
+                foreach ($moneyStory['pays'] as $mp) {
+                    $moneyPayLines[] = ['kind' => $mp['refund'] ? 'refund' : 'paid', 'date' => $mp['date'],
+                        'text' => $mp['method'] . ($mp['ref'] !== '' ? ' · ref ' . $mp['ref'] : ''), 'amount' => $mp['amount']];
+                }
+                ?>
+                <div class="d-flex justify-content-between align-items-baseline fw-bold<?= $moneyDocLines ? ' mb-1' : ' mb-3' ?>">
                     <span><?= $tableHasManualTotal || $hasFinancialDocs ? 'Total amount' : 'Stay total' ?></span>
                     <span class="ars-ws-price-total">AED <?= number_format($stayTotal,2) ?></span>
                 </div>
+                <?php
+                $moneyPlanDetails = $planSchedule ? ars_money_plan_details($planSchedule['instalments'], $moneyStory) : [];
+                if ($planSchedule) {
+                    $moneyDocLines = array_values(array_filter($moneyDocLines, static function ($l) { return $l['kind'] === 'credit'; }));
+                }
+                ?>
+                <?php if ($moneyDocLines): ?><div class="mb-3"><?= ars_money_group_html($moneyDocLines) ?></div><?php endif; ?>
                 <?php if ($tableHasManualTotal): ?>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted">Received</span><span class="text-success ars-tabular">AED <?= number_format($tableReceived,2) ?></span></div>
                 <?php else: ?>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted">Paid</span><span class="text-success ars-tabular">AED <?= number_format($paidOnStay,2) ?></span></div>
                 <?php endif; ?>
+                <?php if ($moneyPayLines): ?>
+                <div class="mb-2"><?= $planSchedule ? '' : ars_money_group_html($moneyPayLines) ?>
+                    <div class="small text-muted ars-money-last">Last payment: <?= h(date('d M Y', strtotime((string)end($moneyPayLines)['date']))) ?></div></div>
+                <?php endif; ?>
                 <?php if ($planSchedule || $earlyUnusedPending > 0.009): ?>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted">Balance (whole stay)</span><span class="ars-tabular">AED <?= number_format($balanceDue,2) ?></span></div>
+                <?php if ($moneyStory['balance_note'] !== ''): ?><div class="small text-muted mb-1 ars-money-note"><?= h($moneyStory['balance_note']) ?></div><?php endif; ?>
+                <?php if (!empty($leavingNote)): ?><div class="small mt-1 ars-money-note" style="color:#92400e;"><i class="bi bi-box-arrow-right me-1"></i>Leaving on <?= h($leavingNote['date']) ?><?= $leavingNote['passed'] ? ' (check the guest out)' : '' ?> &middot; <?= (int)$leavingNote['nights'] ?> night<?= $leavingNote['nights'] === 1 ? '' : 's' ?> not used<br>Dues after that date are cancelled at check-out, once you confirm.</div><?php endif; ?>
                 <div class="d-flex justify-content-between fw-bold"><span>Due now</span><span class="ars-tabular <?= $dueNow > 0.009 ? 'text-danger' : 'text-success' ?>">AED <?= number_format($dueNow,2) ?></span></div>
                 <?php if ($earlyUnusedPending > 0.009): ?>
                 <?php
@@ -2141,7 +2571,8 @@ echo $arsWsLifecycleHtml;
                         'after_checkout' => ['After check-out', 'bg-secondary'],
                     ][$inst['state']];
                     $instMeta = $planMeta[$inst['seq']] ?? ['method' => null, 'notes' => null];
-                    $instNote = trim(($instMeta['method'] !== null ? ars_payment_plan_methods()[$instMeta['method']] ?? '' : '') . ($instMeta['method'] !== null && $instMeta['notes'] !== null ? ' · ' : '') . (string)$instMeta['notes']);
+                    // The note only; a method saved earlier stays stored but is no longer asked for or shown.
+                    $instNote = trim((string)$instMeta['notes']);
                     ?>
                     <div class="border-top py-1" data-plan-seq="<?= (int)$inst['seq'] ?>">
                         <div class="d-flex justify-content-between align-items-center small">
@@ -2149,19 +2580,19 @@ echo $arsWsLifecycleHtml;
                             <span class="d-flex align-items-center gap-2">
                                 <span class="ars-tabular">AED <?= number_format($inst['amount'], 2) ?></span>
                                 <span class="badge <?= $instBadge[1] ?>"><?= h($instBadge[0]) ?></span>
-                                <button type="button" class="btn btn-link btn-sm p-0 ars-plan-add" title="Method and note" aria-label="Method and note"><i class="bi <?= $instNote !== '' ? 'bi-pencil' : 'bi-plus-circle' ?>"></i></button>
+                                <button type="button" class="btn btn-link btn-sm p-0 ars-plan-add" title="Add a note" aria-label="Add a note"><i class="bi <?= $instNote !== '' ? 'bi-pencil' : 'bi-plus-circle' ?>"></i></button>
                             </span>
                         </div>
                         <?php if ($instNote !== ''): ?><div class="small text-muted ars-plan-line"><?= h($instNote) ?></div><?php endif; ?>
-                        <div class="ars-plan-edit d-none mt-1">
+                        <?php $pd = $moneyPlanDetails[(int)$inst['seq']] ?? null; if ($pd): ?>
+                        <div class="ars-money-group">
+                            <?php if ($pd['invoice']): ?><?= ars_money_line_html('invoice', $pd['invoice']['date'], 'Invoiced · ' . $pd['invoice']['label'], null, $pd['invoice']['id'] > 0 ? 'financial_document_view.php?id=' . $pd['invoice']['id'] : null) ?><?php endif; ?>
+                            <?php foreach ($pd['pays'] as $pp): ?><?= ars_money_line_html('paid', $pp['date'], 'Paid · ' . $pp['method'] . ($pp['ref'] !== '' ? ' · ref ' . $pp['ref'] : ''), (float)$pp['amount']) ?><?php endforeach; ?>
+                        </div>
+                        <?php endif; ?>
+                        <div class="ars-plan-edit d-none mt-1" data-method="<?= h((string)($instMeta['method'] ?? '')) ?>">
                             <div class="d-flex gap-2">
-                                <select class="form-select form-select-sm ars-plan-method" style="width:auto" aria-label="Method">
-                                    <option value="">Method</option>
-                                    <?php foreach (ars_payment_plan_methods() as $mk => $ml): ?>
-                                    <option value="<?= h($mk) ?>"<?= $instMeta['method'] === $mk ? ' selected' : '' ?>><?= h($ml) ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <input type="text" class="form-control form-control-sm ars-plan-notes" maxlength="500" placeholder="Note" aria-label="Note" value="<?= h((string)$instMeta['notes']) ?>">
+                                <input type="text" class="form-control form-control-sm ars-plan-notes" maxlength="500" placeholder="Note (for example: paid by cheque, ref 123)" aria-label="Note" value="<?= h((string)$instMeta['notes']) ?>">
                                 <button type="button" class="btn btn-sm btn-ars ars-plan-save">Save</button>
                             </div>
                         </div>
@@ -2171,6 +2602,8 @@ echo $arsWsLifecycleHtml;
                 <?php endif; ?>
                 <?php else: ?>
                 <div class="d-flex justify-content-between fw-bold"><span>Balance due</span><span class="ars-tabular <?= $balanceDue > 0.009 ? 'text-danger' : 'text-success' ?>">AED <?= number_format($balanceDue,2) ?></span></div>
+                <?php if ($moneyStory['balance_note'] !== ''): ?><div class="small text-muted mt-1 ars-money-note"><?= h($moneyStory['balance_note']) ?></div><?php endif; ?>
+                <?php if (!empty($leavingNote)): ?><div class="small mt-1 ars-money-note" style="color:#92400e;"><i class="bi bi-box-arrow-right me-1"></i>Leaving on <?= h($leavingNote['date']) ?><?= $leavingNote['passed'] ? ' (check the guest out)' : '' ?> &middot; <?= (int)$leavingNote['nights'] ?> night<?= $leavingNote['nights'] === 1 ? '' : 's' ?> not used<br>Dues after that date are cancelled at check-out, once you confirm.</div><?php endif; ?>
                 <?php endif; ?>
                 <?php if ($earlyUnused['decision'] !== null && !$isCancelled): ?>
                 <div class="small text-muted mt-2" id="earlyUnusedNote"><i class="bi bi-calendar-x me-1"></i>Early check-out (<?= h(date('d M Y', strtotime((string)$earlyUnused['left_on']))) ?>): unused nights
@@ -2215,6 +2648,8 @@ echo $arsWsLifecycleHtml;
                 <hr>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted"><i class="bi bi-shield-lock me-1"></i>Security deposit</span><span class="ars-tabular">AED <?= number_format($depositAmount,2) ?></span></div>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted small">Deposit status</span><?= $depositBadge ?></div>
+                <?php $depLines = ars_money_deposit_lines(ars_deposit_ledger_rows($conn, $arsCompanyId, (int)$booking['id']), ars_deposit_methods()); ?>
+                <?php if ($depLines): ?><div class="mb-1"><?= ars_money_group_html($depLines) ?></div><?php endif; ?>
                 <?php if ($depositPartReceived): ?>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted small">Received so far</span><span class="ars-tabular">AED <?= number_format($depositReceivedSoFar, 2) ?></span></div>
                 <div class="d-flex justify-content-between mb-1"><span class="text-muted small">Still due</span><span class="text-danger ars-tabular">AED <?= number_format($depositStillDue, 2) ?></span></div>
@@ -2478,7 +2913,7 @@ document.addEventListener('DOMContentLoaded', function () {
     var seq = row.getAttribute('data-plan-seq');
     var box = row.querySelector('.ars-plan-edit');
     var add = row.querySelector('.ars-plan-add');
-    var method = row.querySelector('.ars-plan-method');
+    var method = { value: box ? (box.getAttribute('data-method') || '') : '' }; // kept as it was; only the note is edited now
     var notes = row.querySelector('.ars-plan-notes');
     var btn = row.querySelector('.ars-plan-save');
     if (!box || !add || !btn) return;
@@ -2497,8 +2932,7 @@ document.addEventListener('DOMContentLoaded', function () {
         .then(function (r) { return r.json(); })
         .then(function (d) {
           if (!d || !d.success) throw new Error((d && d.error) || 'Could not save.');
-          var label = method.value ? method.options[method.selectedIndex].text : '';
-          var text = label && notes.value.trim() ? label + ' · ' + notes.value.trim() : (label || notes.value.trim());
+          var text = notes.value.trim();
           var line = row.querySelector('.ars-plan-line');
           if (text) {
             if (!line) { line = document.createElement('div'); line.className = 'small text-muted ars-plan-line'; box.parentNode.insertBefore(line, box); }

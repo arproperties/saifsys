@@ -108,6 +108,38 @@ function agm_http(string $method, string $url, $body = null, array $headers = []
     return [(int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE), json_decode((string)$out, true) ?: []];
 }
 
+/** True when Google refused only because too many calls came in a short time (nothing was processed). */
+function agm_is_rate_limited(int $st, array $r): bool
+{
+    if ($st === 429) {
+        return true;
+    }
+    $msg = strtolower((string)($r['error']['message'] ?? ''));
+    $reason = strtolower((string)($r['error']['errors'][0]['reason'] ?? ''));
+    return $st === 403 && (strpos($msg, 'quota') !== false || strpos($msg, 'rate limit') !== false
+        || in_array($reason, ['ratelimitexceeded', 'userratelimitexceeded', 'quotaexceeded'], true));
+}
+
+/** The message shown when Gmail refuses: plain words for the busy case, Google's own text otherwise. */
+function agm_error_text(int $st, array $r): string
+{
+    if (agm_is_rate_limited($st, $r)) {
+        return 'Gmail is busy right now (Google allows only so many requests a minute). Nothing was lost. Please wait a minute and try again.';
+    }
+    return 'Gmail said no (' . $st . '): ' . ($r['error']['message'] ?? 'unknown error');
+}
+
+/** Like agm_http, but when Google says "too many requests" waits a little and tries once more. */
+function agm_http_retry(string $method, string $url, $body = null, array $headers = []): array
+{
+    [$st, $r] = agm_http($method, $url, $body, $headers);
+    if (agm_is_rate_limited($st, $r)) {
+        sleep(20);
+        [$st, $r] = agm_http($method, $url, $body, $headers);
+    }
+    return [$st, $r];
+}
+
 function agm_auth_url(string $state): string
 {
     $c = agm_client();
@@ -185,10 +217,10 @@ function agm_b64url(string $s): string
 
 function agm_api(string $method, string $path, array $json): array
 {
-    [$st, $r] = agm_http($method, 'https://gmail.googleapis.com/gmail/v1/users/me/' . $path, json_encode($json),
+    [$st, $r] = agm_http_retry($method, 'https://gmail.googleapis.com/gmail/v1/users/me/' . $path, json_encode($json),
         ['Authorization: Bearer ' . agm_access_token(), 'Content-Type: application/json']);
     if ($st < 200 || $st >= 300) {
-        throw new RuntimeException('Gmail said no (' . $st . '): ' . ($r['error']['message'] ?? 'unknown error'));
+        throw new RuntimeException(agm_error_text($st, $r));
     }
     return $r;
 }
@@ -255,10 +287,10 @@ function agm_can_read(): bool
 /** A GET on the Gmail API. */
 function agm_get(string $path, array $query = []): array
 {
-    [$st, $r] = agm_http('GET', 'https://gmail.googleapis.com/gmail/v1/users/me/' . $path . ($query ? '?' . preg_replace('/%5B\d+%5D=/', '=', http_build_query($query)) : ''),
+    [$st, $r] = agm_http_retry('GET', 'https://gmail.googleapis.com/gmail/v1/users/me/' . $path . ($query ? '?' . preg_replace('/%5B\d+%5D=/', '=', http_build_query($query)) : ''),
         null, ['Authorization: Bearer ' . agm_access_token()]);
     if ($st < 200 || $st >= 300) {
-        throw new RuntimeException('Gmail said no (' . $st . '): ' . ($r['error']['message'] ?? 'unknown error'));
+        throw new RuntimeException(agm_error_text($st, $r));
     }
     return $r;
 }

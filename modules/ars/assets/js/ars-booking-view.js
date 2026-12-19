@@ -1135,8 +1135,12 @@
         return '<div class="list-group-item d-flex justify-content-between align-items-center gap-2 px-0">'
           + '<a href="' + escHtml(f.url) + '" target="_blank" rel="noopener" class="text-truncate">'
           + '<i class="bi bi-file-earmark me-1"></i>' + escHtml(f.name) + '</a>'
+          + '<span class="d-flex gap-1 flex-shrink-0">'
+          + (/\.(pdf|jpe?g|png|webp|gif)$/i.test(f.name || '')
+            ? '<a class="btn btn-sm btn-ars-outline" href="' + escHtml(f.url) + '&inline=1" target="_blank" rel="noopener" title="View"><i class="bi bi-eye"></i> View</a>' : '')
           + '<button type="button" class="btn btn-sm btn-outline-danger" data-ars-pay-ev-delete="' + escHtml(f.id) + '"'
           + ' data-name="' + escHtml(f.name) + '"><i class="bi bi-trash"></i></button>'
+          + '</span>'
           + '</div>';
       }).join('');
     }

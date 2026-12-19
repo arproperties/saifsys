@@ -80,7 +80,13 @@ function arw_render(array $reply, array $cards, bool $first): array
             $lines[] = '- ' . $c['label'] . ($c['building'] !== '' ? ', ' . $c['building'] : '') . ($c['size'] > 0 ? ', ' . $c['size'] . ' sq ft' : '')
                 . ': ' . arr_aed((int)$c['asking']) . ' per month (12 months)';
         }
-        $messages[] = implode("\n", $lines);
+        $lastKey = $messages ? array_key_last($messages) : null;
+        $list = implode("\n", $lines);
+        if ($lastKey === null) {
+            $messages[] = $list;
+        } else {
+            $messages[$lastKey] .= "\n\n" . $list;
+        }
     }
     $choices = $reply['choices'];
     $out = ['texts' => [], 'buttons' => []];
@@ -102,10 +108,21 @@ function arw_render(array $reply, array $cards, bool $first): array
         }
         $out['texts'][] = (string)$last . "\n" . implode("\n", $n) . "\nReply with the number.";
     }
+    $hint = '';
     if ($reply['input'] === 'offer') {
-        $out['hint'] = 'You can also type the monthly rent you have in mind, in AED.';
+        $hint = 'You can also type the monthly rent you have in mind, in AED.';
     } elseif ($reply['input'] === 'night_offer') {
-        $out['hint'] = 'You can also type the price per night you have in mind, in AED.';
+        $hint = 'You can also type the price per night you have in mind, in AED.';
+    }
+    // The hint rides in the same message, never as one of its own.
+    if ($hint !== '') {
+        if (isset($out['body'])) {
+            $out['body'] .= "\n\n" . $hint;
+        } elseif ($out['texts']) {
+            $out['texts'][array_key_last($out['texts'])] .= "\n\n" . $hint;
+        } else {
+            $out['texts'][] = $hint;
+        }
     }
     return $out;
 }
