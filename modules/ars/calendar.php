@@ -179,7 +179,7 @@ $statusStyle = static function (string $status): array {
  * @param list<array<string,mixed>> $bookings
  * @return list<array<string,mixed>>
  */
-$buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $daysInMonth, $renewMap, $stayTypeLabels, $todayStr, $statusNotes, $choiceNotes, $typeChoices, $contractNotes, $contractLabels, $leavingNotes): array {
+$buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $daysInMonth, $renewMap, $stayTypeLabels, $todayStr, $statusNotes, $choiceNotes, $typeChoices, $contractNotes, $contractLabels, $leavingNotes, $year, $month): array {
     $bars = [];
     foreach ($bookings as $bk) {
         $checkIn = (string)($bk['check_in'] ?? '');
@@ -214,18 +214,15 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
         // owes before arrival, so the bar stays gold; the tooltip carries the balance.
         $splitStyle = '';
         $splitNote = '';
+        $paidDot = null;
         $owesStay = (float)($bk['balance_whole'] ?? $balanceDue) > 0.009;
-        $stayTotalAmt = (float)($bk['total_amount'] ?? 0);
-        $gotTotalAmt = (float)($bk['paid_amount'] ?? 0);
-        // Checked in and owing, or booked with something already paid: the bar shows how many nights the money received covers.
-        $partPaid = $stayTotalAmt > 0.009 && $gotTotalAmt > 0.009;
-        if ($owesStay && ($style['class'] === 'abnb-bar--inhouse' || ($style['class'] === 'abnb-bar--booked' && $partPaid))) {
+        if ($owesStay && $style['class'] === 'abnb-bar--inhouse') {
             // In-house and still owing: green up to the first unpaid month,
             // solid red over months whose date has passed, striped red over
             // months still to come. Without a plan the whole balance is due
             // now, so green covers the nights the money received pays for.
             $paidUntil = $checkIn;
-            $upcomingFrom = $style['class'] === 'abnb-bar--booked' && !$isDue ? $checkIn : $occEnd;
+            $upcomingFrom = $occEnd;
             $schedule = $bk['plan_schedule'] ?? null;
             if ($schedule) {
                 $firstUnpaid = null;
@@ -262,25 +259,34 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
                 $paidUntil = date('Y-m-d', strtotime($checkIn . ' +' . $paidNights . ' days'));
                 $splitNote = ' · Paid until ' . date('j M', strtotime($paidUntil));
             }
-            // The nights the money received pays for (6,000 a month, 2,000 paid: 10 of 30 nights).
-            if ($partPaid) {
-                $moneyNights = (int)floor($nights * min(1.0, $gotTotalAmt / $stayTotalAmt) + 0.0001);
-                $moneyUntil = date('Y-m-d', strtotime($checkIn . ' +' . $moneyNights . ' days'));
-                if (strtotime($moneyUntil) > strtotime($paidUntil)) {
-                    $paidUntil = $moneyUntil;
-                }
-                $splitNote = ' · Paid ' . number_format($gotTotalAmt, 2) . ' of ' . number_format($stayTotalAmt, 2)
-                    . ' · covers until ' . date('j M', strtotime($paidUntil));
-            }
             $pctOf = static function (string $date) use ($columnOf, $lineStart, $lineEnd): float {
                 $pct = (2 * $columnOf($date) - $lineStart) / ($lineEnd - $lineStart) * 100;
                 return round(max(0.0, min(100.0, $pct)), 2);
             };
             $paidPct = $pctOf($paidUntil);
             $overduePct = max($paidPct, $pctOf($upcomingFrom));
+            // Green dot: the payment that is due has been paid in part, so the money already covers some days of it.
+            // That payment covers the days from its due date to the next due date; the dot sits on the last day paid.
+            if ($schedule && !empty($firstUnpaid) && $firstUnpaid['paid'] > 0.009 && $firstUnpaid['amount'] > 0.009) {
+                $instList = array_values($schedule['instalments']);
+                $at = array_search($firstUnpaid['seq'], array_column($instList, 'seq'));
+                $nextDue = $instList[$at + 1]['due_date'] ?? $occEnd;
+                $span = max(1, (int)round((strtotime($nextDue) - strtotime($firstUnpaid['due_date'])) / 86400));
+                $daysPaid = (int)floor($span * min(1.0, $firstUnpaid['paid'] / $firstUnpaid['amount']) + 0.0001);
+                if ($daysPaid >= 1) {
+                    $dotDate = date('Y-m-d', strtotime($firstUnpaid['due_date'] . ' +' . ($daysPaid - 1) . ' days'));
+                    $dotPct = $pctOf($dotDate);
+                    if ($dotPct > 0 && $dotPct < 100 && date('Y-m', strtotime($dotDate)) === sprintf('%04d-%02d', $year, $month)) {
+                        $paidDot = [
+                            'pct' => max(3.0, min(97.0, $dotPct)),
+                            'text' => 'Part paid: ' . number_format((float)$firstUnpaid['paid'], 2) . ' of ' . number_format((float)$firstUnpaid['amount'], 2)
+                                . ' for the payment due ' . date('j M', strtotime($firstUnpaid['due_date'])) . '. Paid till ' . date('j M', strtotime($dotDate)) . '.',
+                        ];
+                    }
+                }
+            }
             if ($paidPct < 100) {
                 $style['class'] = 'abnb-bar--split';
-                $style['label'] = $style['label'] . ', part paid';
                 $splitStyle = ' --abnb-paid-end: ' . $paidPct . '%; --abnb-overdue-end: ' . $overduePct . '%;';
             }
         }
@@ -319,6 +325,7 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
             'end' => $lineEnd,
             'class' => $style['class'],
             'split_style' => $splitStyle,
+            'paid_dot' => $paidDot,
             'open_start' => $openStart,
             'open_end' => $openEnd,
             'narrow' => ($lineEnd - $lineStart) <= 2,
@@ -365,7 +372,7 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
     <div class="abnb-legend">
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--available"></span> Available</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--booked"></span> Booked</span>
-        <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--part"></span> Part paid</span>
+        <span class="abnb-legend-item"><span class="abnb-paid-dot-legend"></span> Part paid (hover the dot)</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--inhouse"></span> Checked in</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--pending"></span> Pending</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--due"></span> Payment overdue</span>
@@ -736,6 +743,9 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
                            style="grid-column: <?= (int)$bar['start'] ?> / <?= (int)$bar['end'] ?>;<?= h($bar['split_style']) ?>"
                            href="booking_view.php?id=<?= (int)$bar['id'] ?>"
                            title="<?= h($bar['tooltip']) ?>">
+                            <?php if (!empty($bar['paid_dot'])): $pd = $bar['paid_dot']; ?>
+                            <span class="abnb-paid-dot" style="left: <?= h((string)$pd['pct']) ?>%;" title="<?= h($pd['text']) ?>">P</span>
+                            <?php endif; ?>
                             <span class="abnb-bar-name"><?= h($bar['guest']) ?></span>
                             <span class="abnb-bar-meta"><span class="abnb-type-badge" title="<?= h($bar['type_label']) ?>"><?= h(strtoupper(substr($bar['type_label'], 0, 1))) ?></span><?php if (!empty($bar['airbnb'])): ?> <span class="abnb-type-badge abnb-type-badge--logo" title="Booked through Airbnb"><?= ARS_CAL_AIRBNB_SVG ?></span><?php endif; ?> <?= (int)$bar['nights'] ?>n</span>
                         </a>

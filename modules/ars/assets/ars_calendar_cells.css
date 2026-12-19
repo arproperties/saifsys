@@ -352,6 +352,7 @@
 }
 
 #ars-app .abnb-bar {
+  position: relative;
   grid-row: 1;
   min-width: 0;
   height: 34px;
@@ -390,8 +391,6 @@
 }
 
 #ars-app .abnb-bar--booked { background: var(--abnb-booked); color: #ffffff; }
-#ars-app .abnb-swatch--part { background: var(--abnb-paid-light, #86efac); }
-
 #ars-app .abnb-bar--inhouse { background: var(--abnb-inhouse); color: #ffffff; }
 #ars-app .abnb-bar--due { background: var(--abnb-gloss), var(--abnb-due); color: #ffffff; }
 
@@ -409,7 +408,7 @@
       rgba(255, 255, 255, 0.9) calc(var(--abnb-overdue-end, 100%) - 1px) calc(var(--abnb-overdue-end, 100%) + 1px),
       transparent calc(var(--abnb-overdue-end, 100%) + 1px)),
     linear-gradient(to right,
-      var(--abnb-paid-light, #86efac) 0 var(--abnb-paid-end, 0%),
+      var(--abnb-inhouse) 0 var(--abnb-paid-end, 0%),
       var(--abnb-due) var(--abnb-paid-end, 0%) var(--abnb-overdue-end, 100%),
       transparent var(--abnb-overdue-end, 100%)),
     var(--abnb-due-later);
@@ -506,10 +505,6 @@
 /* ── Empty ──────────────────────────────────────────────────────────── */
 
 #ars-app .abnb-empty { padding: 2.5rem 1rem; }
-
-/* ---- Part paid: the paid nights are light green; a stronger shadow keeps the guest name readable on it ---- */
-#ars-app .abnb-bar--split .abnb-bar-name,
-#ars-app .abnb-bar--split .abnb-bar-meta { text-shadow: 0 0 3px rgba(0, 0, 0, 0.65), 0 1px 1px rgba(0, 0, 0, 0.5); }
 
 /* ---- Stay type: a small letter on the bar (M monthly, N night stay) ---- */
 #ars-app .abnb-type-badge {
@@ -615,3 +610,7 @@
 #ars-app .abnb-vac-attach:hover { background: #ecfdf5; }
 #ars-app .abnb-vac-attach.is-busy { opacity: 0.5; pointer-events: none; }
 #ars-app .abnb-type-badge--key { background: #e5e7eb; color: #1f2937; }
+
+/* ---- Part-paid dot: the payment that is due is partly paid; the dot sits on the last day paid. Details on hover. ---- */
+#ars-app .abnb-paid-dot { position: absolute; top: 50%; transform: translate(-50%, -50%); z-index: 2; width: 18px; height: 18px; border-radius: 50%; background: #16a34a; color: #fff; font-size: 0.65rem; font-weight: 800; line-height: 18px; text-align: center; text-shadow: none; box-shadow: 0 0 0 2px #fff, 0 1px 3px rgba(0, 0, 0, 0.35); cursor: help; }
+#ars-app .abnb-paid-dot-legend { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px rgba(26, 26, 26, 0.25); margin: 0 0.15rem; vertical-align: -2px; }
