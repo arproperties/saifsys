@@ -21,6 +21,11 @@ require_once __DIR__ . '/includes/ars_pricing.php';
 require_once __DIR__ . '/includes/ars_early_checkout.php';
 require_once __DIR__ . '/includes/ars_payment_plan.php';
 require_once __DIR__ . '/includes/ars_booking_balance.php';
+require_once __DIR__ . '/includes/ars_calendar_info.php';
+require_once __DIR__ . '/includes/ars_permissions.php';
+require_once __DIR__ . '/includes/ars_unit_tags.php';
+require_once __DIR__ . '/includes/ars_booking_status.php';
+require_once __DIR__ . '/includes/ars_booking_status_files.php';
 
 $arsCompanyId = arsPageAuth($conn);
 $brand = getBrandSettings($conn);
@@ -89,7 +94,7 @@ $occEndSql = 'COALESCE(b.actual_check_out, b.check_out)';
 $bookingsByUnit = [];
 $stmt = $conn->prepare("
     SELECT b.id, b.unit_id, b.booking_number, b.check_in, b.check_out, b.actual_check_out, b.is_early_checkout, b.status,
-           b.balance_due, b.total_amount, b.paid_amount, b.payment_status, b.booking_source, b.channel_ref,
+           b.balance_due, b.total_amount, b.paid_amount, b.payment_status, b.booking_source, b.channel_ref, b.pricing_mode,
            {$occEndSql} AS occupancy_end,
            g.first_name, g.last_name
     FROM ars_bookings b
@@ -107,6 +112,44 @@ $calRows = ars_booking_rows_apply_balances($conn, $arsCompanyId, $calRows, true)
 foreach ($calRows as $bk) {
     $bookingsByUnit[(int)$bk['unit_id']][] = $bk;
 }
+// Renewing or vacating, from the Renewals by Gmail cases, for the stays that are booked or in the unit.
+$renewMap = ars_cal_renewal_map($conn, $arsCompanyId, array_column(array_filter($calRows, static function ($r) {
+    return in_array(strtolower((string)$r['status']), ['confirmed', 'checked_in', 'checked-in'], true);
+}), 'id'));
+$stayTypeLabels = ars_cal_stay_type_labels();
+$statusNotes = ars_booking_status_map($conn, $arsCompanyId, array_column($calRows, 'id'));
+$choiceNotes = ars_booking_choice_map($conn, $arsCompanyId, array_column($calRows, 'id'));
+$typeChoices = ars_booking_staytype_map($conn, $arsCompanyId, array_column($calRows, 'id'));
+$contractNotes = ars_contract_status_map($conn, $arsCompanyId, array_column($calRows, 'id'));
+$contractLabels = ars_contract_statuses();
+$leavingNotes = ars_leaving_on_map($conn, $arsCompanyId, array_column($calRows, 'id'));
+// Which units are listed on Airbnb / have a DET permit (set in "Choose units"); only the office team may change them.
+$unitTags = ars_unit_tags_map($conn, $arsCompanyId);
+$canTag = ars_user_has_core($conn);
+$tagIcon = static function (int $unitId, string $cls = '') use ($unitTags): string {
+    $t = $unitTags[$unitId] ?? null;
+    $h = '';
+    if ($t && $t['airbnb']) {
+        $h .= '<span class="abnb-tag abnb-tag--airbnb ' . $cls . '" title="Listed on Airbnb">' . ARS_CAL_AIRBNB_SVG . '</span>';
+    }
+    if ($t && $t['det']) {
+        $h .= '<span class="abnb-tag abnb-tag--det ' . $cls . '" title="DET permit' . ($t['permit_no'] !== '' ? ' ' . h($t['permit_no']) : '') . '">DET</span>';
+    }
+    return $h;
+};
+// Units that become vacant in the next 60 days (the window is picked in the modal).
+$vacRows = ars_cal_vacancies($conn, $arsCompanyId, 60, $todayStr);
+$vacStatus = ars_booking_status_map($conn, $arsCompanyId, array_column($vacRows, 'id'));
+$vacChoice = ars_booking_choice_map($conn, $arsCompanyId, array_column($vacRows, 'id'));
+$vacFiles = ars_bsf_map($conn, $arsCompanyId, array_column($vacRows, 'id'));
+$canStatusEdit = ars_user_has_core($conn) || ars_user_has_ops($conn);
+$buildingOfUnit = [];
+foreach ($units as $uRow) {
+    $buildingOfUnit[(int)$uRow['id']] = (string)($uRow['building_name'] ?? '');
+}
+$vacCount30 = count(array_filter($vacRows, static function ($r) {
+    return $r['days_left'] <= 30;
+}));
 
 /** 1-based column index of a date inside the displayed month (may fall outside 1..daysInMonth). */
 $columnOf = static function (string $date) use ($firstDay): int {
@@ -136,7 +179,7 @@ $statusStyle = static function (string $status): array {
  * @param list<array<string,mixed>> $bookings
  * @return list<array<string,mixed>>
  */
-$buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $daysInMonth): array {
+$buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $daysInMonth, $renewMap, $stayTypeLabels, $todayStr, $statusNotes, $choiceNotes, $typeChoices, $contractNotes, $contractLabels, $leavingNotes): array {
     $bars = [];
     foreach ($bookings as $bk) {
         $checkIn = (string)($bk['check_in'] ?? '');
@@ -172,13 +215,17 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
         $splitStyle = '';
         $splitNote = '';
         $owesStay = (float)($bk['balance_whole'] ?? $balanceDue) > 0.009;
-        if ($owesStay && $style['class'] === 'abnb-bar--inhouse') {
+        $stayTotalAmt = (float)($bk['total_amount'] ?? 0);
+        $gotTotalAmt = (float)($bk['paid_amount'] ?? 0);
+        // Checked in and owing, or booked with something already paid: the bar shows how many nights the money received covers.
+        $partPaid = $stayTotalAmt > 0.009 && $gotTotalAmt > 0.009;
+        if ($owesStay && ($style['class'] === 'abnb-bar--inhouse' || ($style['class'] === 'abnb-bar--booked' && $partPaid))) {
             // In-house and still owing: green up to the first unpaid month,
             // solid red over months whose date has passed, striped red over
             // months still to come. Without a plan the whole balance is due
             // now, so green covers the nights the money received pays for.
             $paidUntil = $checkIn;
-            $upcomingFrom = $occEnd;
+            $upcomingFrom = $style['class'] === 'abnb-bar--booked' && !$isDue ? $checkIn : $occEnd;
             $schedule = $bk['plan_schedule'] ?? null;
             if ($schedule) {
                 $firstUnpaid = null;
@@ -215,6 +262,16 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
                 $paidUntil = date('Y-m-d', strtotime($checkIn . ' +' . $paidNights . ' days'));
                 $splitNote = ' · Paid until ' . date('j M', strtotime($paidUntil));
             }
+            // The nights the money received pays for (6,000 a month, 2,000 paid: 10 of 30 nights).
+            if ($partPaid) {
+                $moneyNights = (int)floor($nights * min(1.0, $gotTotalAmt / $stayTotalAmt) + 0.0001);
+                $moneyUntil = date('Y-m-d', strtotime($checkIn . ' +' . $moneyNights . ' days'));
+                if (strtotime($moneyUntil) > strtotime($paidUntil)) {
+                    $paidUntil = $moneyUntil;
+                }
+                $splitNote = ' · Paid ' . number_format($gotTotalAmt, 2) . ' of ' . number_format($stayTotalAmt, 2)
+                    . ' · covers until ' . date('j M', strtotime($paidUntil));
+            }
             $pctOf = static function (string $date) use ($columnOf, $lineStart, $lineEnd): float {
                 $pct = (2 * $columnOf($date) - $lineStart) / ($lineEnd - $lineStart) * 100;
                 return round(max(0.0, min(100.0, $pct)), 2);
@@ -223,6 +280,7 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
             $overduePct = max($paidPct, $pctOf($upcomingFrom));
             if ($paidPct < 100) {
                 $style['class'] = 'abnb-bar--split';
+                $style['label'] = $style['label'] . ', part paid';
                 $splitStyle = ' --abnb-paid-end: ' . $paidPct . '%; --abnb-overdue-end: ' . $overduePct . '%;';
             }
         }
@@ -231,13 +289,29 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
             $guest .= ' (AIR-BNB)';
         }
 
+        $stayType = ars_cal_stay_type($bk, $typeChoices[(int)$bk['id']] ?? '');
+        $fromAirbnb = ($bk['booking_source'] ?? 'direct') === 'airbnb';
+        $renew = $renewMap[(int)$bk['id']] ?? null;
+        $activeStay = in_array(strtolower((string)($bk['status'] ?? '')), ['confirmed', 'checked_in', 'checked-in'], true);
+        // Only stays ending within 45 days get a renewal line; a case, if one exists, always does.
+        if (isset($choiceNotes[(int)$bk['id']])) {
+            $renew = ['text' => $choiceNotes[(int)$bk['id']] === 'vacant' ? 'Vacating (set by the office)' : 'Renewing (set by the office)', 'tone' => 'none'];
+        }
+        if ($renew === null && $activeStay && strtotime($occEnd) <= strtotime($todayStr . ' +45 days') && strtotime($occEnd) >= strtotime($todayStr)) {
+            $renew = ['text' => 'Not asked yet', 'tone' => 'none'];
+        }
         $tooltip = $guest . ' · ' . ($bk['booking_number'] ?? '')
-            . ' · ' . date('j M', strtotime($checkIn)) . ' → ' . date('j M', strtotime($occEnd))
+            . "\n" . date('j M', strtotime($checkIn)) . ' → ' . date('j M', strtotime($occEnd))
             . ' · ' . $nights . ' night' . ($nights === 1 ? '' : 's')
-            . ' · ' . $style['label']
+            . ' · ' . $stayTypeLabels[$stayType]
+            . "\n" . $style['label']
             . ($isDue ? ' · Balance due ' . number_format($balanceDue, 2) : '')
             . $splitNote
-            . (!empty($bk['is_early_checkout']) ? ' · Early check-out' : '');
+            . (!empty($bk['is_early_checkout']) ? "\nEarly check-out" : '')
+            . (isset($leavingNotes[(int)$bk['id']]) && empty($bk['is_early_checkout']) ? "\nLeaving on " . date('d M Y', strtotime($leavingNotes[(int)$bk['id']])) : '')
+            . ($renew !== null ? "\nRenewal: " . $renew['text'] : '')
+            . (isset($contractNotes[(int)$bk['id']]) ? "\nContract: " . ($contractLabels[$contractNotes[(int)$bk['id']]] ?? '') : '')
+            . (isset($statusNotes[(int)$bk['id']]) ? "\nLatest status: " . $statusNotes[(int)$bk['id']] : '');
 
         $bars[] = [
             'id' => (int)$bk['id'],
@@ -251,6 +325,9 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
             'guest' => $guest,
             'nights' => $nights,
             'tooltip' => $tooltip,
+            'type' => $stayType,
+            'airbnb' => $fromAirbnb,
+            'type_label' => $stayTypeLabels[$stayType],
         ];
     }
     return $bars;
@@ -262,6 +339,8 @@ $calNavHtml = '<div class="ars-calendar-nav inline-flex flex-wrap items-center g
     . '<span class="min-w-[9rem] text-center text-ars-base font-bold tracking-tight text-ars-text">' . h($monthLabel) . '</span>'
     . ars_ui_icon_button('chevron-right', 'Next month', ['href' => '?year=' . (int)$nextYear . '&month=' . (int)$nextMonth, 'variant' => 'outline', 'size' => 'sm'])
     . ars_ui_button('Today', ['href' => '?year=' . date('Y') . '&month=' . date('n'), 'variant' => 'primary', 'size' => 'sm', 'icon' => 'calendar'])
+    . ($canTag ? '<button type="button" class="abnb-pick-btn" id="abnbTagOpen" aria-haspopup="dialog">Choose units</button>' : '')
+    . '<button type="button" class="abnb-vac-btn" id="abnbVacOpen" aria-haspopup="dialog">Upcoming vacancies <span class="abnb-vac-count">' . (int)$vacCount30 . '</span></button>'
     . ars_ui_button('Blocked', ['href' => 'blocked_dates.php', 'variant' => 'danger-outline', 'size' => 'sm', 'icon' => 'calendar-off'])
     . '</div>';
 
@@ -286,14 +365,313 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
     <div class="abnb-legend">
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--available"></span> Available</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--booked"></span> Booked</span>
+        <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--part"></span> Part paid</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--inhouse"></span> Checked in</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--pending"></span> Pending</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--due"></span> Payment overdue</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--due-later"></span> Unpaid, not due yet</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--done"></span> Checked out</span>
         <span class="abnb-legend-item"><span class="abnb-swatch abnb-swatch--blocked"></span> Blocked</span>
+        <span class="abnb-legend-sep"></span>
+        <span class="abnb-legend-item"><span class="abnb-type-badge abnb-type-badge--key">M</span> Monthly</span>
+        <span class="abnb-legend-item"><span class="abnb-type-badge abnb-type-badge--key">N</span> Night stay</span>
         <span class="abnb-legend-hint">Bars run from check-in midday to check-out midday · prices in <?= h($currency) ?></span>
     </div>
+
+    <div class="abnb-filter" role="group" aria-label="Show stays by type">
+        <span class="abnb-filter-label">Show</span>
+        <button type="button" class="abnb-chip is-on" data-type-filter="all">All</button>
+        <button type="button" class="abnb-chip" data-type-filter="monthly">Monthly</button>
+        <button type="button" class="abnb-chip" data-type-filter="nightly">Night stay</button>
+        <span class="abnb-legend-sep"></span>
+        <span class="abnb-filter-label">Units</span>
+        <button type="button" class="abnb-chip" data-unit-filter="airbnb"><?= ARS_CAL_AIRBNB_SVG ?> On Airbnb</button>
+        <button type="button" class="abnb-chip" data-unit-filter="det">DET permit</button>
+    </div>
+
+    <div class="abnb-vac" id="abnbVac" hidden>
+        <div class="abnb-vac-backdrop" data-vac-close></div>
+        <div class="abnb-vac-card" role="dialog" aria-modal="true" aria-labelledby="abnbVacTitle">
+            <div class="abnb-vac-head">
+                <h2 id="abnbVacTitle">Upcoming vacancies</h2>
+                <div class="abnb-vac-tools">
+                    <label>Next
+                        <select id="abnbVacDays">
+                            <option value="14">14 days</option>
+                            <option value="30" selected>30 days</option>
+                            <option value="60">60 days</option>
+                        </select>
+                    </label>
+                    <button type="button" class="abnb-vac-x" data-vac-close aria-label="Close">&times;</button>
+                </div>
+            </div>
+            <div class="abnb-vac-body">
+                <?php if (!$vacRows): ?>
+                    <p class="abnb-vac-empty">No stay ends in the next 60 days.</p>
+                <?php else: ?>
+                <table class="abnb-vac-table">
+                    <thead><tr><th>Unit</th><th>Building</th><th>Guest</th><th>Ends</th><th>Renewal</th><th>Latest from mail</th><th>Airbnb</th><th>Status</th></tr></thead>
+                    <tbody>
+                    <?php foreach ($vacRows as $v):
+                        $stNote = $vacStatus[(int)$v['id']] ?? '';
+                    ?>
+                        <tr data-days-left="<?= (int)$v['days_left'] ?>">
+                            <td class="abnb-vac-unit"><a href="booking_view.php?id=<?= (int)$v['id'] ?>" title="Open the booking"><?= h($v['unit_number']) ?></a> <?= $tagIcon((int)$v['unit_id']) ?></td>
+                            <td><?= h($buildingOfUnit[(int)$v['unit_id']] ?? '') ?></td>
+                            <td><?= h($v['guest'] !== '' ? $v['guest'] : 'Guest') ?></td>
+                            <td><?= h(date('j M Y', strtotime((string)$v['ends_on']))) ?>
+                                <span class="abnb-vac-left"><?= (int)$v['days_left'] === 0 ? 'today' : (int)$v['days_left'] . ' d' ?></span></td>
+                            <td class="abnb-vac-renewal">
+                                <?php $ch = $vacChoice[(int)$v['id']] ?? ''; ?>
+                                <?php if ($canStatusEdit): ?>
+                                <select class="abnb-vac-choice abnb-vac-choice--<?= h($ch !== '' ? $ch : 'none') ?>" data-booking="<?= (int)$v['id'] ?>" aria-label="Renewing or vacant, unit <?= h($v['unit_number']) ?>">
+                                    <option value=""<?= $ch === '' ? ' selected' : '' ?>>Choose...</option>
+                                    <option value="renewing"<?= $ch === 'renewing' ? ' selected' : '' ?>>Renewing</option>
+                                    <option value="vacant"<?= $ch === 'vacant' ? ' selected' : '' ?>>Vacant</option>
+                                </select>
+                                <?php else: ?><?= $ch === 'renewing' ? 'Renewing' : ($ch === 'vacant' ? 'Vacant' : '') ?><?php endif; ?>
+                            </td>
+                            <td class="abnb-vac-mail"><?= h($v['mail']) ?></td>
+                            <td class="abnb-vac-airbnb">
+                                <?php $aw = $v['airbnb']; $onAb = !empty($unitTags[(int)$v['unit_id']]['airbnb']); ?>
+                                <?php if (!$onAb): ?><span class="abnb-vac-dash">Not on Airbnb</span>
+                                <?php else: ?>
+                                    <div><strong>Open</strong> <?= h(date('j M', strtotime((string)$v['ends_on']))) ?> &rarr; <?= $aw['open_until'] ? h(date('j M', strtotime((string)$aw['open_until']))) : 'no limit' ?></div>
+                                    <div class="abnb-vac-next"><?= $aw['next']
+                                        ? 'Next Airbnb: ' . h(date('j M', strtotime($aw['next']['check_in']))) . ' &ndash; ' . h(date('j M', strtotime($aw['next']['check_out']))) . ($aw['next']['guest'] !== '' ? ' (' . h($aw['next']['guest']) . ')' : '')
+                                        : 'No Airbnb reservation after this' ?></div>
+                                <?php endif; ?>
+                            </td>
+                            <td class="abnb-vac-status">
+                                <?php if ($canStatusEdit): ?>
+                                <input type="text" class="abnb-vac-input" maxlength="500" data-booking="<?= (int)$v['id'] ?>"
+                                       value="<?= h($stNote) ?>" data-orig="<?= h($stNote) ?>" placeholder="Write status..." aria-label="Status for unit <?= h($v['unit_number']) ?>">
+                                <span class="abnb-vac-saved" aria-live="polite"></span>
+                                <?php else: ?><?= h($stNote) ?><?php endif; ?>
+                                <div class="abnb-vac-files" data-booking="<?= (int)$v['id'] ?>">
+                                    <?php foreach ($vacFiles[(int)$v['id']] ?? [] as $f): ?>
+                                    <span class="abnb-vac-file"><a href="booking_status_file.php?id=<?= (int)$f['id'] ?>" target="_blank" rel="noopener" title="<?= h($f['name']) ?>"><?= h(mb_strimwidth($f['name'], 0, 22, '...')) ?></a><?php if ($canStatusEdit): ?><button type="button" class="abnb-vac-file-x" data-file="<?= (int)$f['id'] ?>" aria-label="Remove <?= h($f['name']) ?>">&times;</button><?php endif; ?></span>
+                                    <?php endforeach; ?>
+                                    <?php if ($canStatusEdit): ?>
+                                    <label class="abnb-vac-attach" title="Attach a file (up to 10 MB)">+ Attach<input type="file" class="abnb-vac-filein" data-booking="<?= (int)$v['id'] ?>" hidden></label>
+                                    <?php endif; ?>
+                                </div>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+                <?php endif; ?>
+            </div>
+            <div class="abnb-vac-foot">
+                <span id="abnbVacTotal"></span>
+                <button type="button" class="abnb-vac-copy" id="abnbVacCopy">Copy list</button>
+            </div>
+        </div>
+    </div>
+    <script>
+    (function () {
+        var vac = document.getElementById('abnbVac');
+        var openBtn = document.getElementById('abnbVacOpen');
+        if (!vac || !openBtn) { return; }
+        var sel = document.getElementById('abnbVacDays');
+        function apply() {
+            var max = parseInt(sel.value, 10), shown = 0;
+            vac.querySelectorAll('tbody tr').forEach(function (tr) {
+                var on = parseInt(tr.getAttribute('data-days-left'), 10) <= max;
+                tr.hidden = !on;
+                if (on) { shown++; }
+            });
+            document.getElementById('abnbVacTotal').textContent = shown + (shown === 1 ? ' unit' : ' units') + ' ending in the next ' + max + ' days';
+        }
+        function open() { vac.hidden = false; apply(); }
+        function close() { vac.hidden = true; openBtn.focus(); }
+        openBtn.addEventListener('click', open);
+        vac.querySelectorAll('[data-vac-close]').forEach(function (el) { el.addEventListener('click', close); });
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !vac.hidden) { close(); } });
+        sel.addEventListener('change', apply);
+        function post(fields, file) {
+            var fd = new FormData();
+            fd.append('_csrf', window.ARS_CSRF || '');
+            Object.keys(fields).forEach(function (k) { fd.append(k, fields[k]); });
+            if (file) { fd.append('file', file); }
+            return fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (r) { return r.json(); });
+        }
+        // Renewal column: the office's decision, saved when changed.
+        vac.querySelectorAll('.abnb-vac-choice').forEach(function (sel) {
+            sel.addEventListener('change', function () {
+                var v = sel.value;
+                post({ action: 'choice', booking_id: sel.getAttribute('data-booking'), choice: v }).then(function (d) {
+                    if (d.success) { sel.className = 'abnb-vac-choice abnb-vac-choice--' + (v || 'none'); }
+                    else { alert(d.error || 'Not saved'); }
+                });
+            });
+        });
+        // Attachments: add a file, or remove one.
+        function chip(box, f, canEdit) {
+            var span = document.createElement('span'); span.className = 'abnb-vac-file';
+            var a = document.createElement('a'); a.href = 'booking_status_file.php?id=' + f.id; a.target = '_blank'; a.rel = 'noopener';
+            a.textContent = f.name.length > 22 ? f.name.slice(0, 19) + '...' : f.name; a.title = f.name; span.appendChild(a);
+            var x = document.createElement('button'); x.type = 'button'; x.className = 'abnb-vac-file-x'; x.setAttribute('data-file', f.id); x.innerHTML = '&times;';
+            span.appendChild(x); bindDelete(x);
+            box.insertBefore(span, box.querySelector('.abnb-vac-attach'));
+        }
+        function bindDelete(x) {
+            x.addEventListener('click', function () {
+                if (!confirm('Remove this file?')) { return; }
+                post({ action: 'delete_file', booking_id: 0, file_id: x.getAttribute('data-file') }).then(function (d) {
+                    if (d.success) { x.parentNode.remove(); } else { alert(d.error || 'Not removed'); }
+                });
+            });
+        }
+        vac.querySelectorAll('.abnb-vac-file-x').forEach(bindDelete);
+        vac.querySelectorAll('.abnb-vac-filein').forEach(function (inp) {
+            inp.addEventListener('change', function () {
+                if (!inp.files.length) { return; }
+                var box = inp.closest('.abnb-vac-files'), lab = inp.closest('.abnb-vac-attach');
+                lab.classList.add('is-busy');
+                post({ action: 'upload', booking_id: inp.getAttribute('data-booking') }, inp.files[0]).then(function (d) {
+                    lab.classList.remove('is-busy'); inp.value = '';
+                    if (d.success) { chip(box, d.file, true); } else { alert(d.error || 'Not uploaded'); }
+                }).catch(function () { lab.classList.remove('is-busy'); alert('Not uploaded'); });
+            });
+        });
+        // Status column: saved when you leave the box or press Enter.
+        vac.querySelectorAll('.abnb-vac-input').forEach(function (inp) {
+            function save() {
+                if (inp.value === inp.getAttribute('data-orig')) { return; }
+                var note = inp.parentNode.querySelector('.abnb-vac-saved');
+                var fd = new FormData();
+                fd.append('_csrf', window.ARS_CSRF || '');
+                fd.append('booking_id', inp.getAttribute('data-booking'));
+                fd.append('status_text', inp.value);
+                note.textContent = 'Saving...';
+                fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (d.success) { inp.setAttribute('data-orig', d.text); inp.value = d.text; note.textContent = 'Saved'; }
+                        else { note.textContent = d.error || 'Not saved'; }
+                        setTimeout(function () { note.textContent = ''; }, 2000);
+                    })
+                    .catch(function () { note.textContent = 'Not saved'; });
+            }
+            inp.addEventListener('change', save);
+            inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
+        });
+        document.getElementById('abnbVacCopy').addEventListener('click', function () {
+            var lines = [];
+            vac.querySelectorAll('tbody tr').forEach(function (tr) {
+                if (tr.hidden) { return; }
+                var c = tr.querySelectorAll('td');
+                var stat = c[7].querySelector('input') ? c[7].querySelector('input').value.trim() : c[7].textContent.trim();
+                lines.push('Unit ' + c[0].textContent.trim() + ' (' + c[1].textContent.trim() + ') - ' + c[2].textContent.trim()
+                    + ' - ends ' + c[3].textContent.replace(/\s+/g, ' ').trim() + ' - ' + (c[4].querySelector('select') ? (c[4].querySelector('select').value ? c[4].querySelector('select').selectedOptions[0].text : 'renewal not chosen') : c[4].textContent.trim())
+                    + (c[5].textContent.trim() ? ' - mail: ' + c[5].textContent.trim() : '') + (c[6].textContent.replace(/\s+/g, ' ').trim() && c[6].textContent.indexOf('Not on Airbnb') === -1 ? ' - Airbnb: ' + c[6].textContent.replace(/\s+/g, ' ').trim() : '') + (stat ? ' - status: ' + stat : ''));
+            });
+            if (navigator.clipboard) { navigator.clipboard.writeText(lines.join('\n')); this.textContent = 'Copied'; var b = this; setTimeout(function () { b.textContent = 'Copy list'; }, 1500); }
+        });
+        // Stay-type filter: the bars that do not match are dimmed, nothing is hidden.
+        var chips = document.querySelectorAll('[data-type-filter]');
+        chips.forEach(function (chip) {
+            chip.addEventListener('click', function () {
+                var t = chip.getAttribute('data-type-filter');
+                chips.forEach(function (c) { c.classList.toggle('is-on', c === chip); });
+                document.querySelectorAll('.abnb-bar[data-stay-type]').forEach(function (bar) {
+                    bar.classList.toggle('is-dim', t !== 'all' && bar.getAttribute('data-stay-type') !== t);
+                });
+            });
+        });
+    })();
+    </script>
+
+    <?php if ($canTag && $units): ?>
+    <div class="abnb-vac" id="abnbTag" hidden>
+        <div class="abnb-vac-backdrop" data-tag-close></div>
+        <div class="abnb-vac-card abnb-tag-card" role="dialog" aria-modal="true" aria-labelledby="abnbTagTitle">
+            <div class="abnb-vac-head">
+                <h2 id="abnbTagTitle">Choose units</h2>
+                <div class="abnb-vac-tools">
+                    <input type="search" id="abnbTagSearch" placeholder="Find a unit" class="abnb-tag-search" autocomplete="off">
+                    <button type="button" class="abnb-vac-x" data-tag-close aria-label="Close">&times;</button>
+                </div>
+            </div>
+            <p class="abnb-tag-help">Tick the units that are <strong>listed on Airbnb</strong> and the units that have a <strong>DET permit</strong>. They show on the calendar next to the unit name.</p>
+            <div class="abnb-vac-body">
+                <table class="abnb-vac-table" id="abnbTagTable">
+                    <thead><tr><th>Unit</th><th>Building</th><th class="abnb-c">Listed on Airbnb</th><th class="abnb-c">DET permit</th><th>Permit no.</th></tr></thead>
+                    <tbody>
+                    <?php foreach ($units as $u):
+                        $uid2 = (int)$u['id'];
+                        $t2 = $unitTags[$uid2] ?? ['airbnb' => false, 'det' => false, 'permit_no' => ''];
+                    ?>
+                        <tr data-unit-id="<?= $uid2 ?>" data-find="<?= h(strtolower(trim(($u['unit_number'] ?? '') . ' ' . ($u['building_name'] ?? '')))) ?>">
+                            <td class="abnb-vac-unit"><?= h($u['unit_number'] ?? '') ?></td>
+                            <td><?= h($u['building_name'] ?? '') ?></td>
+                            <td class="abnb-c"><input type="checkbox" class="abnb-t-airbnb" <?= $t2['airbnb'] ? 'checked' : '' ?> aria-label="Listed on Airbnb"></td>
+                            <td class="abnb-c"><input type="checkbox" class="abnb-t-det" <?= $t2['det'] ? 'checked' : '' ?> aria-label="DET permit"></td>
+                            <td><input type="text" class="abnb-t-no" maxlength="60" value="<?= h($t2['permit_no']) ?>" placeholder="optional" <?= $t2['det'] ? '' : 'disabled' ?>></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+            <div class="abnb-vac-foot">
+                <span id="abnbTagMsg" aria-live="polite"></span>
+                <span><button type="button" class="abnb-vac-copy" data-tag-close>Cancel</button>
+                <button type="button" class="abnb-vac-save" id="abnbTagSave">Save</button></span>
+            </div>
+        </div>
+    </div>
+    <?php endif; ?>
+    <script>
+    (function () {
+        // Unit filters: show only the unit rows that are on Airbnb / have a DET permit.
+        var active = {};
+        document.querySelectorAll('[data-unit-filter]').forEach(function (chip) {
+            chip.addEventListener('click', function () {
+                var k = chip.getAttribute('data-unit-filter');
+                active[k] = !active[k];
+                chip.classList.toggle('is-on', active[k]);
+                document.querySelectorAll('.abnb-row').forEach(function (row) {
+                    var ok = (!active.airbnb || row.getAttribute('data-airbnb') === '1') && (!active.det || row.getAttribute('data-det') === '1');
+                    row.hidden = !ok;
+                });
+            });
+        });
+        var box = document.getElementById('abnbTag'), openBtn = document.getElementById('abnbTagOpen');
+        if (!box || !openBtn) { return; }
+        function open() { box.hidden = false; document.getElementById('abnbTagSearch').focus(); }
+        function close() { box.hidden = true; openBtn.focus(); }
+        openBtn.addEventListener('click', open);
+        box.querySelectorAll('[data-tag-close]').forEach(function (el) { el.addEventListener('click', close); });
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !box.hidden) { close(); } });
+        document.getElementById('abnbTagSearch').addEventListener('input', function () {
+            var q = this.value.trim().toLowerCase();
+            box.querySelectorAll('tbody tr').forEach(function (tr) { tr.hidden = q !== '' && tr.getAttribute('data-find').indexOf(q) === -1; });
+        });
+        box.querySelectorAll('.abnb-t-det').forEach(function (cb) {
+            cb.addEventListener('change', function () { cb.closest('tr').querySelector('.abnb-t-no').disabled = !cb.checked; });
+        });
+        document.getElementById('abnbTagSave').addEventListener('click', function () {
+            var rows = [], btn = this, msg = document.getElementById('abnbTagMsg');
+            box.querySelectorAll('tbody tr').forEach(function (tr) {
+                rows.push({ id: parseInt(tr.getAttribute('data-unit-id'), 10), airbnb: tr.querySelector('.abnb-t-airbnb').checked,
+                    det: tr.querySelector('.abnb-t-det').checked, permit_no: tr.querySelector('.abnb-t-no').value });
+            });
+            var fd = new FormData();
+            fd.append('_csrf', window.ARS_CSRF || '');
+            fd.append('units', JSON.stringify(rows));
+            btn.disabled = true; msg.textContent = 'Saving...';
+            fetch('ajax_unit_tags.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (d.success) { msg.textContent = 'Saved'; window.location.reload(); }
+                    else { msg.textContent = d.error || 'Could not save.'; btn.disabled = false; }
+                })
+                .catch(function () { msg.textContent = 'Could not save.'; btn.disabled = false; });
+        });
+    })();
+    </script>
 
     <?php if (!$units): ?>
         <div class="abnb-empty"><?= ars_ui_empty_state('No units to show', 'Add short-term units to see occupancy.') ?></div>
@@ -333,12 +711,13 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
                     ? (string)$u['listing_title']
                     : ($unitNo !== '' ? 'Unit ' . $unitNo : 'Unit');
             ?>
-            <div class="abnb-row">
+            <?php $tg = $unitTags[$uid] ?? null; ?>
+            <div class="abnb-row" data-airbnb="<?= $tg && $tg['airbnb'] ? '1' : '0' ?>" data-det="<?= $tg && $tg['det'] ? '1' : '0' ?>">
                 <div class="abnb-unit">
                     <a href="unit_edit.php?id=<?= $uid ?>" title="<?= h(trim(($u['unit_number'] ?? '') . ' · ' . ($u['building_name'] ?? ''))) ?>">
                         <span class="abnb-unit-thumb" aria-hidden="true"><?= h($unitTag) ?></span>
                         <span class="abnb-unit-text">
-                            <span class="abnb-unit-name"><?= h($unitName) ?></span>
+                            <span class="abnb-unit-name"><?= h($unitName) ?> <?= $tagIcon($uid) ?></span>
                             <span class="abnb-unit-sub"><?= h($u['building_name'] ?? '') ?></span>
                         </span>
                     </a>
@@ -350,14 +729,15 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
                             $barCls = 'abnb-bar ' . $bar['class']
                                 . ($bar['open_start'] ? ' is-open-start' : '')
                                 . ($bar['open_end'] ? ' is-open-end' : '')
-                                . ($bar['narrow'] ? ' abnb-bar--narrow' : '');
+                                . ($bar['narrow'] ? ' abnb-bar--narrow' : '')
+                                . ' abnb-type-' . $bar['type'];
                         ?>
-                        <a class="<?= h($barCls) ?>"
+                        <a class="<?= h($barCls) ?>" data-stay-type="<?= h($bar['type']) ?>"
                            style="grid-column: <?= (int)$bar['start'] ?> / <?= (int)$bar['end'] ?>;<?= h($bar['split_style']) ?>"
                            href="booking_view.php?id=<?= (int)$bar['id'] ?>"
                            title="<?= h($bar['tooltip']) ?>">
                             <span class="abnb-bar-name"><?= h($bar['guest']) ?></span>
-                            <span class="abnb-bar-meta"><?= (int)$bar['nights'] ?>n</span>
+                            <span class="abnb-bar-meta"><span class="abnb-type-badge" title="<?= h($bar['type_label']) ?>"><?= h(strtoupper(substr($bar['type_label'], 0, 1))) ?></span><?php if (!empty($bar['airbnb'])): ?> <span class="abnb-type-badge abnb-type-badge--logo" title="Booked through Airbnb"><?= ARS_CAL_AIRBNB_SVG ?></span><?php endif; ?> <?= (int)$bar['nights'] ?>n</span>
                         </a>
                         <?php endforeach; ?>
                     </div>

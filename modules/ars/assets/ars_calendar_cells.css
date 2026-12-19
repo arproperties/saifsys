@@ -390,6 +390,8 @@
 }
 
 #ars-app .abnb-bar--booked { background: var(--abnb-booked); color: #ffffff; }
+#ars-app .abnb-swatch--part { background: var(--abnb-paid-light, #86efac); }
+
 #ars-app .abnb-bar--inhouse { background: var(--abnb-inhouse); color: #ffffff; }
 #ars-app .abnb-bar--due { background: var(--abnb-gloss), var(--abnb-due); color: #ffffff; }
 
@@ -407,7 +409,7 @@
       rgba(255, 255, 255, 0.9) calc(var(--abnb-overdue-end, 100%) - 1px) calc(var(--abnb-overdue-end, 100%) + 1px),
       transparent calc(var(--abnb-overdue-end, 100%) + 1px)),
     linear-gradient(to right,
-      var(--abnb-inhouse) 0 var(--abnb-paid-end, 0%),
+      var(--abnb-paid-light, #86efac) 0 var(--abnb-paid-end, 0%),
       var(--abnb-due) var(--abnb-paid-end, 0%) var(--abnb-overdue-end, 100%),
       transparent var(--abnb-overdue-end, 100%)),
     var(--abnb-due-later);
@@ -504,3 +506,112 @@
 /* ── Empty ──────────────────────────────────────────────────────────── */
 
 #ars-app .abnb-empty { padding: 2.5rem 1rem; }
+
+/* ---- Part paid: the paid nights are light green; a stronger shadow keeps the guest name readable on it ---- */
+#ars-app .abnb-bar--split .abnb-bar-name,
+#ars-app .abnb-bar--split .abnb-bar-meta { text-shadow: 0 0 3px rgba(0, 0, 0, 0.65), 0 1px 1px rgba(0, 0, 0, 0.5); }
+
+/* ---- Stay type: a small letter on the bar (M monthly, N night stay) ---- */
+#ars-app .abnb-type-badge {
+  display: inline-grid; place-items: center; min-width: 1.35em; height: 1.35em; padding: 0 3px;
+  border-radius: 4px; background: rgba(255, 255, 255, 0.92); color: #1f2937;
+  font-size: 0.9em; font-weight: 800; line-height: 1; text-shadow: none; vertical-align: 0;
+}
+#ars-app .abnb-legend-sep { width: 1px; align-self: stretch; background: rgba(0, 0, 0, 0.12); margin: 0 4px; }
+#ars-app .abnb-bar.is-dim { opacity: 0.25; }
+
+/* ---- Filter chips ---- */
+#ars-app .abnb-filter { display: flex; align-items: center; gap: 6px; padding: 8px 12px 0; flex-wrap: wrap; }
+#ars-app .abnb-filter-label { font-size: 12px; color: #6b7280; margin-right: 2px; }
+#ars-app .abnb-chip {
+  border: 1px solid rgba(0, 0, 0, 0.14); background: #fff; color: #374151; border-radius: 999px;
+  padding: 4px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+#ars-app .abnb-chip:hover { background: #f3f4f6; }
+#ars-app .abnb-chip.is-on { background: #111827; border-color: #111827; color: #fff; }
+
+/* ---- Upcoming vacancies: button and modal ---- */
+#ars-app .abnb-vac-btn {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px;
+  border-radius: 10px; border: 1px solid #059669; background: #ecfdf5; color: #065f46;
+  font-size: 13px; font-weight: 700; cursor: pointer;
+}
+#ars-app .abnb-vac-btn:hover { background: #d1fae5; }
+#ars-app .abnb-vac-count { background: #059669; color: #fff; border-radius: 999px; padding: 1px 8px; font-size: 12px; }
+#ars-app .abnb-vac[hidden] { display: none; }
+#ars-app .abnb-vac { position: fixed; inset: 0; z-index: 1090; display: grid; place-items: center; padding: 16px; }
+#ars-app .abnb-vac-backdrop { position: absolute; inset: 0; background: rgba(17, 24, 39, 0.45); }
+#ars-app .abnb-vac-card {
+  position: relative; width: min(920px, 100%); max-height: 86vh; display: flex; flex-direction: column;
+  background: #fff; border-radius: 14px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
+}
+#ars-app .abnb-vac-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid #e5e7eb; }
+#ars-app .abnb-vac-head h2 { margin: 0; font-size: 18px; font-weight: 700; }
+#ars-app .abnb-vac-tools { display: flex; align-items: center; gap: 12px; font-size: 13px; color: #4b5563; }
+#ars-app .abnb-vac-tools select { margin-left: 6px; border: 1px solid #d1d5db; border-radius: 8px; padding: 4px 8px; background: #fff; }
+#ars-app .abnb-vac-x { border: 0; background: transparent; font-size: 26px; line-height: 1; cursor: pointer; color: #6b7280; }
+#ars-app .abnb-vac-body { overflow: auto; padding: 4px 8px; }
+#ars-app .abnb-vac-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#ars-app .abnb-vac-table th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; padding: 10px 12px; position: sticky; top: 0; background: #fff; }
+#ars-app .abnb-vac-table td { padding: 10px 12px; border-top: 1px solid #f1f5f9; vertical-align: middle; }
+#ars-app .abnb-vac-table tr[hidden] { display: none; }
+#ars-app .abnb-vac-unit { font-weight: 700; }
+#ars-app .abnb-vac-left { margin-left: 6px; font-size: 11px; color: #6b7280; background: #f3f4f6; border-radius: 6px; padding: 1px 6px; }
+#ars-app .abnb-vac-pill { display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600; background: #f3f4f6; color: #374151; }
+#ars-app .abnb-vac-pill--renew { background: #d1fae5; color: #065f46; }
+#ars-app .abnb-vac-pill--leave { background: #fee2e2; color: #991b1b; }
+#ars-app .abnb-vac-pill--wait { background: #fef3c7; color: #92400e; }
+#ars-app .abnb-vac-empty { padding: 28px; text-align: center; color: #6b7280; }
+#ars-app .abnb-vac-foot { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; border-top: 1px solid #e5e7eb; font-size: 13px; color: #4b5563; }
+#ars-app .abnb-vac-copy { border: 1px solid #d1d5db; background: #fff; border-radius: 8px; padding: 6px 14px; font-weight: 600; cursor: pointer; }
+#ars-app .abnb-vac-copy:hover { background: #f3f4f6; }
+
+/* ---- Unit tags: Airbnb mark and DET chip, and the Choose units window ---- */
+#ars-app .abnb-ico { display: inline-block; vertical-align: -2px; }
+#ars-app .abnb-tag { display: inline-flex; align-items: center; margin-left: 4px; vertical-align: middle; }
+#ars-app .abnb-tag--det { background: #dcfce7; color: #166534; border: 1px solid #86efac; border-radius: 5px; padding: 0 5px; font-size: 10px; font-weight: 800; letter-spacing: 0.04em; line-height: 16px; }
+#ars-app .abnb-type-badge--logo { background: #fff; padding: 1px 2px; }
+#ars-app .abnb-type-badge--logo .abnb-ico { vertical-align: -1px; }
+#ars-app .abnb-chip .abnb-ico { vertical-align: -2px; margin-right: 2px; }
+#ars-app .abnb-row[hidden] { display: none; }
+#ars-app .abnb-pick-btn {
+  display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border-radius: 10px;
+  border: 1px solid #d1d5db; background: #fff; color: #111827; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+#ars-app .abnb-pick-btn:hover { background: #f3f4f6; }
+#ars-app .abnb-tag-card { width: min(760px, 100%); }
+#ars-app .abnb-tag-help { margin: 0; padding: 10px 20px 0; font-size: 13px; color: #4b5563; }
+#ars-app .abnb-tag-search { border: 1px solid #d1d5db; border-radius: 8px; padding: 5px 10px; font-size: 13px; width: 170px; }
+#ars-app .abnb-c { text-align: center !important; }
+#ars-app .abnb-vac-table input[type=checkbox] { width: 18px; height: 18px; accent-color: #059669; cursor: pointer; }
+#ars-app .abnb-t-no { border: 1px solid #d1d5db; border-radius: 8px; padding: 4px 8px; font-size: 13px; width: 150px; }
+#ars-app .abnb-t-no:disabled { background: #f3f4f6; }
+#ars-app .abnb-vac-save { margin-left: 8px; border: 0; background: #059669; color: #fff; border-radius: 8px; padding: 6px 18px; font-weight: 700; cursor: pointer; }
+#ars-app .abnb-vac-save:disabled { opacity: 0.6; cursor: default; }
+
+/* Upcoming vacancies: wider window, mail line and the editable status */
+#ars-app .abnb-vac:has(#abnbVacTitle) .abnb-vac-card:not(.abnb-tag-card) { width: min(1180px, 100%); }
+#ars-app .abnb-vac-mail { max-width: 240px; font-size: 12px; color: #4b5563; }
+#ars-app .abnb-vac-status { min-width: 220px; }
+#ars-app .abnb-vac-input { width: 100%; border: 1px solid #d1d5db; border-radius: 8px; padding: 6px 9px; font-size: 13px; background: #fff; }
+#ars-app .abnb-vac-input:focus { outline: 2px solid #059669; outline-offset: -1px; border-color: #059669; }
+#ars-app .abnb-vac-saved { display: block; min-height: 14px; font-size: 11px; color: #059669; }
+#ars-app .abnb-vac-airbnb { min-width: 190px; font-size: 12px; color: #374151; }
+#ars-app .abnb-vac-next { color: #6b7280; margin-top: 2px; }
+#ars-app .abnb-vac-dash { color: #9ca3af; }
+
+/* Renewal dropdown, unit link and attachments in the vacancies window */
+#ars-app .abnb-vac-unit a { color: inherit; text-decoration: none; border-bottom: 1px dotted #9ca3af; }
+#ars-app .abnb-vac-unit a:hover { color: #059669; border-bottom-color: #059669; }
+#ars-app .abnb-vac-choice { border: 1px solid #d1d5db; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 700; background: #f3f4f6; color: #374151; cursor: pointer; }
+#ars-app .abnb-vac-choice--renewing { background: #d1fae5; color: #065f46; border-color: #6ee7b7; }
+#ars-app .abnb-vac-choice--vacant { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+#ars-app .abnb-vac-files { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+#ars-app .abnb-vac-file { display: inline-flex; align-items: center; gap: 2px; background: #eef2ff; border-radius: 6px; padding: 1px 6px; font-size: 11px; }
+#ars-app .abnb-vac-file a { color: #3730a3; text-decoration: none; }
+#ars-app .abnb-vac-file-x { border: 0; background: transparent; color: #6b7280; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+#ars-app .abnb-vac-file-x:hover { color: #b91c1c; }
+#ars-app .abnb-vac-attach { font-size: 11px; font-weight: 700; color: #059669; cursor: pointer; border: 1px dashed #6ee7b7; border-radius: 6px; padding: 1px 8px; }
+#ars-app .abnb-vac-attach:hover { background: #ecfdf5; }
+#ars-app .abnb-vac-attach.is-busy { opacity: 0.5; pointer-events: none; }
+#ars-app .abnb-type-badge--key { background: #e5e7eb; color: #1f2937; }

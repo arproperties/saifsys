@@ -28,6 +28,8 @@ function arr_flow_reply(array $messages, array $choices = [], ?string $input = n
     foreach ($choices as &$c) {
         $c['short'] = $c['short'] ?? mb_substr($c['label'], 0, 20);
     }
+    // One reply is one message: every WhatsApp message is counted, so the lines are joined, not sent apart.
+    $messages = $messages ? [implode("\n\n", array_map('strval', $messages))] : [];
     return ['messages' => $messages, 'choices' => array_values($choices), 'input' => $input, 'cards' => $cards];
 }
 

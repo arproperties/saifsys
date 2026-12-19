@@ -48,6 +48,16 @@ $guests = $conn->prepare("SELECT id, first_name, last_name, phone, email FROM ar
 $guests->execute([$arsCompanyId]);
 $guests = $guests->fetchAll(PDO::FETCH_ASSOC);
 
+// Opened from whatsapp_booking.php: fill the form with what the WhatsApp message gave. Only fills the form; nothing is saved.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && !empty($_GET['wa'])) {
+    foreach (['num_guests', 'booking_source', 'pricing_mode', 'vat_mode', 'rate_override', 'manual_total_amount', 'deposit_amount',
+              'deposit_currency', 'deposit_fx_rate', 'manual_discount_type', 'manual_discount_value', 'special_requests', 'internal_notes'] as $waKey) {
+        if (isset($_GET[$waKey]) && is_scalar($_GET[$waKey])) {
+            $_POST[$waKey] = (string)$_GET[$waKey];
+        }
+    }
+}
+
 $pageTitle = 'New Reservation';
 require_once __DIR__ . '/includes/ars_shell.php';
 require_once __DIR__ . '/includes/ars_ds.php';
