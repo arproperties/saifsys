@@ -18,6 +18,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/ars_assist_rent_flow.php';
+require_once __DIR__ . '/ars_wa_booking_auto.php';
 
 function arw_setting(string $name, string $default = ''): string
 {
@@ -147,6 +148,15 @@ function ars_rent_wa_handle(PDO $conn, string $phone, string $text, string $repl
         $sess = json_decode((string)$s['state'], true);
     }
     $lower = mb_strtolower($text);
+
+    // A "NEW BOOKING:" message from a staff number books it; from any other number it is ignored.
+    if (ars_wa_booking_is_message($text)) {
+        $staff = ars_wa_staff_find($conn, $phone);
+        if (!$staff) {
+            return ['handled' => false, 'out' => []];
+        }
+        return ['handled' => true, 'out' => [['text' => ars_wa_booking_book($conn, $staff, $text)]]];
+    }
 
     $save = static function (?array $st) use ($conn, $phone): void {
         if ($st === null) {
