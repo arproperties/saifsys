@@ -169,7 +169,7 @@ try {
     $tb = array_column(fin_trial_balance($conn, $a, '2026-04-01', '2026-04-30')['rows'], null, 'code');
     check('in the trial balance', '1313.03', number_format((float)$tb['2110001']['period_credit'], 2, '.', ''));
     check('supplier balance', -1313.03, fin_partner_balances($conn, $a, '2026-04-30', 'supplier')['totals']['balance']);
-    check('suggests the last account for the supplier', [$acme => $cleaning], fin_si_last_accounts($conn, $a));
+    check('suggests the last account for the supplier', ['re_vendor:' . $acme => $cleaning], fin_si_last_accounts($conn, $a));
 
     // 6. The same invoice number for the same supplier.
     $more = $upload(['b.pdf' => 'inv.pdf']);
@@ -180,7 +180,7 @@ try {
 
     // 7. The form gets it back.
     $form = fin_si_form_data($conn, $a, fin_voucher_get($conn, $a, $id));
-    check('form: supplier, number, rate', [$acme, 'INV-100', '5', '62.53'], [$form['vendor_id'], $form['invoice_no'], $form['vat_rate'], $form['vat_amount']]);
+    check('form: supplier, number, rate', ['re_vendor:' . $acme, 'INV-100', '5', '62.53'], [$form['vendor_id'], $form['invoice_no'], $form['vat_rate'], $form['vat_amount']]);
     check('form: only the expense lines', [[$cleaning, '', '1000.00'], [$maint, 'Pump fix', '250.50']], array_map(static fn($l) => [$l['account_id'], $l['description'], $l['amount']], $form['lines']));
 
     // 8. Edit: 0% now, one file off, no new file.

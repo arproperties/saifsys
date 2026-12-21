@@ -783,6 +783,9 @@ if ($action === 'vouchers') {
     $partnerSql = '';
     if ($hasPartner && is_file(fin_api_root() . '/includes/fin_partner_helper.php')) {
         require_once fin_api_root() . '/includes/fin_partner_helper.php';
+        if (function_exists('fin_partner_own_ready')) {
+            fin_partner_own_ready($conn);
+        }
         $partnerSql = ', e.partner_type, e.partner_id, ' . fin_partner_name_sql('e') . ' AS partner_name';
     }
     $lines = [];

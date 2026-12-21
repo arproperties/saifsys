@@ -32,20 +32,22 @@ function fin_sp_ready(PDO $conn): bool
 
 /**
  * Supplier invoices with what is paid and outstanding, oldest first.
- * $vendorId narrows to one supplier; $openOnly leaves out the paid ones.
+ * $supplier (a supplier key) narrows to one supplier; $openOnly leaves out the paid ones.
+ * Each row carries `supplier`, its supplier key.
  */
-function fin_sp_invoices(PDO $conn, int $companyId, ?int $vendorId = null, bool $openOnly = true): array
+function fin_sp_invoices(PDO $conn, int $companyId, ?string $supplier = null, bool $openOnly = true): array
 {
     $sql = "
-        SELECT v.id, v.voucher_no, v.voucher_date, v.narration, s.vendor_id, s.invoice_no, s.total_amount,
+        SELECT v.id, v.voucher_no, v.voucher_date, v.narration, s.vendor_id, CONCAT(s.supplier_type, ':', s.vendor_id) AS supplier, s.invoice_no, s.total_amount,
                COALESCE((SELECT SUM(a.amount) FROM fin_payment_allocations a WHERE a.invoice_voucher_id = v.id AND a.removed_at IS NULL), 0) AS paid
           FROM fin_supplier_invoices s
           JOIN fin_vouchers v ON v.id = s.voucher_id AND v.status = 'posted'
          WHERE s.company_id = ?";
     $args = [$companyId];
-    if ($vendorId !== null) {
-        $sql .= " AND s.vendor_id = ?";
-        $args[] = $vendorId;
+    if ($supplier !== null) {
+        $sup = fin_si_supplier_parse($supplier) ?? ['', 0];
+        $sql .= " AND s.supplier_type = ? AND s.vendor_id = ?";
+        array_push($args, $sup[0], $sup[1]);
     }
     $stmt = $conn->prepare($sql . " ORDER BY v.voucher_date, v.id");
     $stmt->execute($args);
@@ -71,18 +73,19 @@ function fin_sp_status_badge(float $total, float $paid): string
 }
 
 /** Supplier payments made On Account or as Advance with some of them not yet allocated, oldest first. */
-function fin_sp_unallocated(PDO $conn, int $companyId, ?int $vendorId = null): array
+function fin_sp_unallocated(PDO $conn, int $companyId, ?string $supplier = null): array
 {
     $sql = "
-        SELECT v.id, v.voucher_no, v.voucher_date, v.reference, p.vendor_id, p.mode, p.amount,
+        SELECT v.id, v.voucher_no, v.voucher_date, v.reference, p.vendor_id, CONCAT(p.supplier_type, ':', p.vendor_id) AS supplier, p.mode, p.amount,
                COALESCE((SELECT SUM(a.amount) FROM fin_payment_allocations a WHERE a.payment_voucher_id = v.id AND a.removed_at IS NULL), 0) AS allocated
           FROM fin_supplier_payments p
           JOIN fin_vouchers v ON v.id = p.voucher_id AND v.status = 'posted'
          WHERE p.company_id = ? AND p.mode IN ('on_account', 'advance')";
     $args = [$companyId];
-    if ($vendorId !== null) {
-        $sql .= " AND p.vendor_id = ?";
-        $args[] = $vendorId;
+    if ($supplier !== null) {
+        $sup = fin_si_supplier_parse($supplier) ?? ['', 0];
+        $sql .= " AND p.supplier_type = ? AND p.vendor_id = ?";
+        array_push($args, $sup[0], $sup[1]);
     }
     $stmt = $conn->prepare($sql . " ORDER BY v.voucher_date, v.id");
     $stmt->execute($args);
@@ -97,18 +100,20 @@ function fin_sp_unallocated(PDO $conn, int $companyId, ?int $vendorId = null): a
     return $out;
 }
 
-/** A supplier payment's own details (vendor_id, mode, amount), or null when the voucher is not one. */
+/** A supplier payment's own details (vendor_id, supplier key, mode, amount), or null when the voucher is not one. */
 function fin_sp_get(PDO $conn, int $companyId, int $voucherId): ?array
 {
-    $stmt = $conn->prepare("SELECT vendor_id, mode, amount FROM fin_supplier_payments WHERE voucher_id = ? AND company_id = ?");
+    fin_si_supplier_type_ready($conn);
+    $stmt = $conn->prepare("SELECT vendor_id, CONCAT(supplier_type, ':', vendor_id) AS supplier, mode, amount FROM fin_supplier_payments WHERE voucher_id = ? AND company_id = ?");
     $stmt->execute([$voucherId, $companyId]);
     $r = $stmt->fetch(PDO::FETCH_ASSOC);
     return $r ?: null;
 }
 
 /** Allocations of a supplier's On Account and Advance payments (not removed), newest first. */
-function fin_sp_vendor_allocations(PDO $conn, int $companyId, int $vendorId): array
+function fin_sp_vendor_allocations(PDO $conn, int $companyId, string $supplier): array
 {
+    $sup = fin_si_supplier_parse($supplier) ?? ['', 0];
     $stmt = $conn->prepare("
         SELECT a.id, a.amount, a.created_at, a.payment_voucher_id, a.invoice_voucher_id, a.transfer_voucher_id,
                pv.voucher_no AS payment_no, pv.voucher_date AS payment_date, sp.mode,
@@ -122,9 +127,9 @@ function fin_sp_vendor_allocations(PDO $conn, int $companyId, int $vendorId): ar
           JOIN fin_supplier_invoices si ON si.voucher_id = a.invoice_voucher_id
           LEFT JOIN fin_vouchers tv ON tv.id = a.transfer_voucher_id
           LEFT JOIN user u ON u.id = a.created_by
-         WHERE a.company_id = ? AND sp.vendor_id = ? AND sp.mode <> 'bills' AND a.removed_at IS NULL
+         WHERE a.company_id = ? AND sp.supplier_type = ? AND sp.vendor_id = ? AND sp.mode <> 'bills' AND a.removed_at IS NULL
          ORDER BY a.id DESC");
-    $stmt->execute([$companyId, $vendorId]);
+    $stmt->execute([$companyId, $sup[0], $sup[1]]);
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
@@ -159,7 +164,7 @@ function fin_sp_allocations(PDO $conn, int $companyId, int $voucherId): array
  * Blank or zero amounts are dropped. Returns [invoice id => amount, ...] and
  * the open invoices by id. Locks the invoices, so call inside the transaction.
  */
-function fin_sp_check_allocations(PDO $conn, int $companyId, int $vendorId, array $wanted): array
+function fin_sp_check_allocations(PDO $conn, int $companyId, string $supplier, array $wanted): array
 {
     // Lock the invoices first, so two people cannot both pay the same outstanding amount.
     $ids = array_values(array_filter(array_map('intval', array_keys($wanted))));
@@ -167,7 +172,7 @@ function fin_sp_check_allocations(PDO $conn, int $companyId, int $vendorId, arra
         $in = implode(',', array_fill(0, count($ids), '?'));
         $conn->prepare("SELECT id FROM fin_vouchers WHERE id IN ($in) AND company_id = ? FOR UPDATE")->execute(array_merge($ids, [$companyId]));
     }
-    $open = array_column(fin_sp_invoices($conn, $companyId, $vendorId), null, 'id');
+    $open = array_column(fin_sp_invoices($conn, $companyId, $supplier), null, 'id');
     $out = [];
     foreach ($wanted as $invoiceId => $raw) {
         $amount = fin_voucher_parse_amount($raw);
@@ -191,18 +196,20 @@ function fin_sp_check_allocations(PDO $conn, int $companyId, int $vendorId, arra
 
 /**
  * Pay a supplier. Returns the payment voucher id.
- * $data: date, cash_account_id, vendor_id, mode (bills, on_account, advance),
+ * $data: date, cash_account_id, vendor_id (supplier key, or a bare Vendor
+ * Management id), mode (bills, on_account, advance),
  * reference, narration, and for bills `allocations` [invoice id => amount]
  * (the payment is their sum), otherwise `amount`.
  * Throws InvalidArgumentException with a message fit to show the user.
  */
 function fin_sp_create(PDO $conn, int $companyId, array $data, ?int $userId = null): int
 {
-    $vendorId = (int)($data['vendor_id'] ?? 0);
+    $sup = fin_si_supplier_parse($data['vendor_id'] ?? '');
     $suppliers = fin_si_suppliers($conn, $companyId);
-    if (!isset($suppliers[$vendorId])) {
+    if (!$sup || !isset($suppliers[$sup[2]])) {
         throw new InvalidArgumentException('Choose the supplier.');
     }
+    [$supplierType, $vendorId, $supplierKey] = $sup;
     $mode = (string)($data['mode'] ?? '');
     if (!isset(FIN_SP_MODES[$mode])) {
         throw new InvalidArgumentException('Choose how the payment is made: Against Bills, On Account or Advance.');
@@ -221,7 +228,7 @@ function fin_sp_create(PDO $conn, int $companyId, array $data, ?int $userId = nu
     try {
         $allocations = [];
         if ($mode === 'bills') {
-            [$allocations] = fin_sp_check_allocations($conn, $companyId, $vendorId, (array)($data['allocations'] ?? []));
+            [$allocations] = fin_sp_check_allocations($conn, $companyId, $supplierKey, (array)($data['allocations'] ?? []));
             if (!$allocations) {
                 throw new InvalidArgumentException('Enter the amount paid against at least one invoice.');
             }
@@ -233,7 +240,7 @@ function fin_sp_create(PDO $conn, int $companyId, array $data, ?int $userId = nu
             }
         }
 
-        $supplier = $suppliers[$vendorId];
+        $supplier = $suppliers[$supplierKey];
         // The usual payment voucher: the line is the supplier's, the paid-from account is credited.
         $id = fin_voucher_create($conn, $companyId, 'pv', [
             'date' => $data['date'] ?? '',
@@ -241,10 +248,10 @@ function fin_sp_create(PDO $conn, int $companyId, array $data, ?int $userId = nu
             'party' => mb_substr($supplier, 0, 150),
             'reference' => $data['reference'] ?? '',
             'narration' => trim((string)($data['narration'] ?? '')) !== '' ? $data['narration'] : FIN_SP_MODES[$mode] . ' - ' . $supplier,
-            'lines' => [['account_id' => $debitId, 'description' => FIN_SP_MODES[$mode], 'partner' => 're_vendor:' . $vendorId, 'amount' => (string)$amount]],
+            'lines' => [['account_id' => $debitId, 'description' => FIN_SP_MODES[$mode], 'partner' => $supplierKey, 'amount' => (string)$amount]],
         ], $userId);
-        $conn->prepare("INSERT INTO fin_supplier_payments (voucher_id, company_id, vendor_id, mode, amount) VALUES (?,?,?,?,?)")
-            ->execute([$id, $companyId, $vendorId, $mode, $amount]);
+        $conn->prepare("INSERT INTO fin_supplier_payments (voucher_id, company_id, supplier_type, vendor_id, mode, amount) VALUES (?,?,?,?,?,?)")
+            ->execute([$id, $companyId, $supplierType, $vendorId, $mode, $amount]);
         $ins = $conn->prepare("INSERT INTO fin_payment_allocations (company_id, payment_voucher_id, invoice_voucher_id, amount, created_by) VALUES (?,?,?,?,?)");
         foreach ($allocations as $invoiceId => $amt) {
             $ins->execute([$companyId, $id, $invoiceId, $amt, $userId]);
@@ -274,7 +281,7 @@ function fin_sp_allocate(PDO $conn, int $companyId, int $paymentId, array $wante
         $conn->beginTransaction();
     }
     try {
-        $stmt = $conn->prepare("SELECT v.voucher_no, v.voucher_date, v.status, p.vendor_id, p.mode, p.amount
+        $stmt = $conn->prepare("SELECT v.voucher_no, v.voucher_date, v.status, p.supplier_type, p.vendor_id, p.mode, p.amount
                                   FROM fin_vouchers v JOIN fin_supplier_payments p ON p.voucher_id = v.id
                                  WHERE v.id = ? AND v.company_id = ? FOR UPDATE");
         $stmt->execute([$paymentId, $companyId]);
@@ -285,8 +292,8 @@ function fin_sp_allocate(PDO $conn, int $companyId, int $paymentId, array $wante
         if ($pay['mode'] === 'bills') {
             throw new InvalidArgumentException('A payment against bills is allocated when it is made.');
         }
-        $vendorId = (int)$pay['vendor_id'];
-        [$allocations, $open] = fin_sp_check_allocations($conn, $companyId, $vendorId, $wanted);
+        $supplierKey = $pay['supplier_type'] . ':' . (int)$pay['vendor_id'];
+        [$allocations, $open] = fin_sp_check_allocations($conn, $companyId, $supplierKey, $wanted);
         if (!$allocations) {
             throw new InvalidArgumentException('Enter the amount to allocate to at least one invoice.');
         }
@@ -312,10 +319,10 @@ function fin_sp_allocate(PDO $conn, int $companyId, int $paymentId, array $wante
                 if (!$payable || !$advance) {
                     throw new InvalidArgumentException('Choose the supplier payable and supplier advance accounts in Finance Settings first.');
                 }
-                $partner = 're_vendor:' . $vendorId;
+                $partner = $supplierKey;
                 $transferId = fin_voucher_create($conn, $companyId, 'jv', [
                     'date' => $date,
-                    'party' => mb_substr($suppliers[$vendorId] ?? '', 0, 150),
+                    'party' => mb_substr($suppliers[$supplierKey] ?? '', 0, 150),
                     'reference' => $pay['voucher_no'] . ' → ' . $inv['voucher_no'],
                     'narration' => mb_substr('Advance ' . $pay['voucher_no'] . ' applied to ' . $inv['voucher_no'] . ' (inv ' . $inv['invoice_no'] . ')', 0, 255),
                     'lines' => [

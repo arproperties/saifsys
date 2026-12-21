@@ -10,7 +10,9 @@ require_once __DIR__ . '/../includes/fin_context.php';
 require_once __DIR__ . '/../includes/fin_supplier_payment_helper.php';
 
 $tableOk = fin_coa_table_ready($conn) && fin_sp_ready($conn);
-$vendorId = (int)($_GET['vendor'] ?? 0);
+// The supplier as its key ("co_supplier:12"); a bare number is a Vendor Management supplier.
+$vendorId = fin_si_supplier_parse($_GET['vendor'] ?? '')[2] ?? '';
+$vendorQ = rawurlencode($vendorId);
 $paymentId = (int)($_GET['payment'] ?? 0);
 $msg = $_GET['msg'] ?? '';
 $err = '';
@@ -24,12 +26,12 @@ if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
             $typed = array_map('strval', (array)($_POST['alloc'] ?? []));
             $n = fin_sp_allocate($conn, $companyId, $paymentId, $typed, $userId);
             $done = $n === 1 ? 'Linked to 1 invoice.' : "Linked to {$n} invoices.";
-            header('Location: fin_supplier_allocations.php?vendor=' . $vendorId . '&msg=' . urlencode($done));
+            header('Location: fin_supplier_allocations.php?vendor=' . $vendorQ . '&msg=' . urlencode($done));
             exit;
         }
         if ($action === 'remove') {
             fin_sp_unallocate($conn, $companyId, (int)($_POST['allocation_id'] ?? 0), $userId);
-            header('Location: fin_supplier_allocations.php?vendor=' . $vendorId . '&msg=' . urlencode('Link removed. The invoice is outstanding again.'));
+            header('Location: fin_supplier_allocations.php?vendor=' . $vendorQ . '&msg=' . urlencode('Link removed. The invoice is outstanding again.'));
             exit;
         }
         throw new InvalidArgumentException('Unknown action.');
@@ -42,9 +44,14 @@ if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $ready = $tableOk && $company;
-$suppliers = $ready ? fin_si_suppliers($conn, $companyId) : [];
+$supplierGroups = $ready ? fin_si_supplier_groups($conn, $companyId) : [];
+$suppliers = [];
+foreach ($supplierGroups as $list) {
+    $suppliers += $list;
+}
 if (!isset($suppliers[$vendorId])) {
-    $vendorId = 0;
+    $vendorId = '';
+    $vendorQ = '';
 }
 $open = ($ready && $vendorId) ? fin_sp_invoices($conn, $companyId, $vendorId) : [];
 $payments = ($ready && $vendorId) ? fin_sp_unallocated($conn, $companyId, $vendorId) : [];
@@ -58,7 +65,7 @@ foreach ($payments as $p) {
 // Suppliers with something to link, so the list can say so.
 $waiting = [];
 foreach ($ready ? fin_sp_unallocated($conn, $companyId) : [] as $p) {
-    $waiting[(int)$p['vendor_id']] = true;
+    $waiting[$p['supplier']] = true;
 }
 
 $pageTitle = 'Supplier Allocations';
@@ -85,8 +92,12 @@ require __DIR__ . '/../includes/fin_layout_header.php';
         <label class="form-label small mb-1" for="aVendor">Supplier</label>
         <select class="form-select" id="aVendor" name="vendor" onchange="this.form.submit()">
           <option value="">Choose a supplier</option>
-          <?php foreach ($suppliers as $sid => $sname): ?>
-            <option value="<?= (int)$sid ?>" <?= (int)$sid === $vendorId ? 'selected' : '' ?>><?= h($sname . (isset($waiting[(int)$sid]) ? '  •  payments to link' : '')) ?></option>
+          <?php foreach ($supplierGroups as $label => $list): ?>
+          <optgroup label="<?= h($label) ?>">
+            <?php foreach ($list as $sid => $sname): ?>
+            <option value="<?= h($sid) ?>" <?= $sid === $vendorId ? 'selected' : '' ?>><?= h($sname . (isset($waiting[$sid]) ? '  •  payments to link' : '')) ?></option>
+            <?php endforeach; ?>
+          </optgroup>
           <?php endforeach; ?>
         </select>
       </div>
@@ -109,7 +120,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
             <td><?= h($p['reference']) ?></td>
             <td class="v-num"><?= number_format((float)$p['amount'], 2) ?></td>
             <td class="v-num fw-bold"><?= number_format($p['remaining'], 2) ?></td>
-            <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="?vendor=<?= $vendorId ?>&payment=<?= (int)$p['id'] ?>#link">Link to invoices</a></td>
+            <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="?vendor=<?= h($vendorQ) ?>&payment=<?= (int)$p['id'] ?>#link">Link to invoices</a></td>
           </tr>
         <?php endforeach; if (!$payments): ?>
           <tr><td colspan="7" class="text-muted text-center py-3">Nothing to link for this supplier.</td></tr>
@@ -120,7 +131,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
   </div>
 
   <?php if ($current): ?>
-  <form method="post" action="?vendor=<?= $vendorId ?>&payment=<?= (int)$current['id'] ?>" class="card mb-3" id="link">
+  <form method="post" action="?vendor=<?= h($vendorQ) ?>&payment=<?= (int)$current['id'] ?>" class="card mb-3" id="link">
     <?php csrf_field(); ?>
     <input type="hidden" name="action" value="allocate">
     <div class="card-header">
@@ -153,7 +164,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
     <?php if ($open): ?>
     <div class="card-body d-flex gap-2">
       <button class="btn btn-primary">Save links</button>
-      <a href="?vendor=<?= $vendorId ?>" class="btn btn-outline-secondary">Cancel</a>
+      <a href="?vendor=<?= h($vendorQ) ?>" class="btn btn-outline-secondary">Cancel</a>
     </div>
     <?php endif; ?>
   </form>
@@ -173,7 +184,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
             <td><?= $l['transfer_voucher_id'] ? '<a href="fin_voucher_view.php?id=' . (int)$l['transfer_voucher_id'] . '">' . h($l['transfer_no']) . '</a>' : '<span class="text-muted">—</span>' ?></td>
             <td class="small"><?= h($l['created_by_name'] ?? '') ?><div class="text-muted"><?= h(date('d M Y', strtotime($l['created_at']))) ?></div></td>
             <td class="text-end">
-              <form method="post" action="?vendor=<?= $vendorId ?>" onsubmit="return confirm('Remove this link? The invoice will be outstanding again<?= $l['transfer_voucher_id'] ? ' and the journal ' . h($l['transfer_no']) . ' will be deleted' : '' ?>.');">
+              <form method="post" action="?vendor=<?= h($vendorQ) ?>" onsubmit="return confirm('Remove this link? The invoice will be outstanding again<?= $l['transfer_voucher_id'] ? ' and the journal ' . h($l['transfer_no']) . ' will be deleted' : '' ?>.');">
                 <?php csrf_field(); ?>
                 <input type="hidden" name="action" value="remove">
                 <input type="hidden" name="allocation_id" value="<?= (int)$l['id'] ?>">
