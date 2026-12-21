@@ -34,6 +34,12 @@
  *        answered, the staff's notes, the messages with the tenant and the log of every step
  *        with the name of who did it. Reem shows it when a person taps a renewal the staff
  *        ran themselves, so nobody has to open saifsys to learn why it stopped.
+ *        Each renewal also has `notice`: whether its notice PDF is kept, and every time the
+ *        notice was emailed (to whom, the subject, sent or failed, and the error).
+ *
+ *   ?module=realestate&action=renewal_notice_file&workflow_id=N
+ *        the renewal notice PDF saifsys last made for that renewal, the one attached to the
+ *        email. Reem opens it when a person taps "sent the renewal notice" on the timeline.
  *
  *   ?module=realestate&action=buildings_3d
  *        every active building with how many floors and units saifsys has for it: the
@@ -257,6 +263,14 @@ if ($action === 'renewal_history') {
                 SELECT e.id, e.event_type, e.message, e.created_at, UNIX_TIMESTAMP(e.created_at) AS ts, e.tenant_portal_user_id, {$name('u')} AS by_name
                 FROM re_renewal_portal_events e LEFT JOIN user u ON u.id = e.legacy_user_id
                 WHERE e.workflow_id = ? ORDER BY e.created_at, e.id LIMIT 300", $id);
+            // Every time the notice went out by email: saifsys keeps who it went to and the
+            // subject, not the email's wording (the PDF attached to it is the notice itself).
+            $emails = $rows("
+                SELECT l.recipient_email, l.subject, l.status, l.error_message, l.sent_at, l.created_at,
+                       UNIX_TIMESTAMP(COALESCE(l.sent_at, l.created_at)) AS ts
+                FROM re_email_logs l
+                WHERE l.related_type = 'lease_renewal_workflow' AND l.related_id = ? AND l.notification_type = 'lease_renewal_notice'
+                ORDER BY l.created_at, l.id LIMIT 50", $id);
             $messages = $rows("
                 SELECT m.id, m.author_role, m.body, m.created_at, UNIX_TIMESTAMP(m.created_at) AS ts, {$name('u')} AS by_name
                 FROM re_renewal_negotiation_messages m LEFT JOIN user u ON u.id = m.admin_user_id
@@ -282,6 +296,18 @@ if ($action === 'renewal_history') {
                 'tenant_opened_at' => $str($w['tenant_first_viewed_at'] ?? null),
                 'tenant_response' => $str($w['tenant_response'] ?? null),
                 'staff_notes' => $str($w['negotiation_notes'] ?? null),
+                'notice' => [
+                    'pdf' => $str($w['renewal_notice_pdf_path'] ?? null) !== null,
+                    'made_at' => $str($w['renewal_notice_generated_at'] ?? null),
+                    'emails' => array_map(static fn($l) => [
+                        'to' => (string)$l['recipient_email'],
+                        'subject' => $str($l['subject']),
+                        'status' => (string)$l['status'],
+                        'error' => $str($l['error_message']),
+                        'at' => (string)($l['sent_at'] ?? $l['created_at']),
+                        'ts' => (int)$l['ts'],
+                    ], $emails),
+                ],
                 'messages' => array_map(static fn($m) => [
                     'from' => $m['author_role'] === 'tenant' ? 'tenant' : 'staff',
                     'by' => $m['author_role'] === 'tenant' ? null : $str($m['by_name']),
@@ -304,6 +330,23 @@ if ($action === 'renewal_history') {
             ];
         }, $workflows),
     ]);
+}
+
+if ($action === 'renewal_notice_file') {
+    $st = $conn->prepare("SELECT renewal_notice_pdf_path FROM re_lease_renewal_workflows WHERE id = ?");
+    $st->execute([(int)($_GET['workflow_id'] ?? 0)]);
+    $rel = trim((string)($st->fetchColumn() ?: ''));
+    // Only a file inside saifsys's own folder: a path in the table never reaches outside it.
+    $appRoot = realpath(dirname(__DIR__, 4));
+    $file = $rel !== '' ? realpath($appRoot . '/' . ltrim($rel, '/')) : false;
+    if ($file === false || strpos($file, $appRoot . DIRECTORY_SEPARATOR) !== 0 || !is_file($file)) {
+        jarvis_api_error('not_found', 'saifsys has no renewal notice PDF for that renewal.', 404);
+    }
+    header('Content-Type: application/pdf');
+    header('Content-Length: ' . filesize($file));
+    header('Content-Disposition: attachment; filename="' . rawurlencode(basename($file)) . '"');
+    readfile($file);
+    exit;
 }
 
 if ($action === 'buildings_3d') {
