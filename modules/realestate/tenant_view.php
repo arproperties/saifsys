@@ -108,6 +108,9 @@ $stmt = $conn->prepare("
 ");
 $stmt->execute([$tenantId, $currentCompanyId]);
 $allPenalties = $stmt->fetchAll(PDO::FETCH_ASSOC);
+// Invoice Mode: a penalty paid through its invoice counts as paid (read-only)
+require_once __DIR__ . '/includes/penalty_invoice_status_helper.php';
+$allPenalties = re_penalty_items_apply_invoice_status($conn, (int)$currentCompanyId, $allPenalties);
 
 // Aggregate penalty stats
 $penaltySummary = [

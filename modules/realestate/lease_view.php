@@ -1228,6 +1228,9 @@ $penaltyItems = $conn->prepare("
 ");
 $penaltyItems->execute([$leaseId, $currentCompanyId]);
 $penaltyItems = $penaltyItems->fetchAll(PDO::FETCH_ASSOC);
+// Invoice Mode: a penalty paid through its invoice shows as Paid (read-only)
+require_once __DIR__ . '/includes/penalty_invoice_status_helper.php';
+$penaltyItems = re_penalty_items_apply_invoice_status($conn, (int)$currentCompanyId, $penaltyItems);
 
 // Load service charge fee schedule for this lease
 $serviceChargeSchedule = [];
@@ -3078,6 +3081,9 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                                             <span class="badge bg-success">Paid</span>
                                             <?php if (!empty($pit['paid_date'])): ?>
                                                 <br><small class="text-muted"><?= date('Y-m-d', strtotime($pit['paid_date'])) ?></small>
+                                            <?php endif; ?>
+                                            <?php if (!empty($pit['paid_invoice_number'])): ?>
+                                                <br><small class="text-muted">via <?= h($pit['paid_invoice_number']) ?></small>
                                             <?php endif; ?>
                                         <?php else: ?>
                                             <span class="badge bg-warning text-dark">Unpaid</span>
