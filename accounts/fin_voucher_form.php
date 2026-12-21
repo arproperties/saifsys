@@ -8,6 +8,7 @@
  */
 require_once __DIR__ . '/../includes/fin_context.php';
 require_once __DIR__ . '/../includes/fin_voucher_helper.php';
+require_once __DIR__ . '/../includes/fin_supplier_invoice_helper.php';
 
 $edit = $finEditVoucher ?? null;
 $type = (string)($finVoucherType ?? $_GET['type'] ?? 'jv');
@@ -22,6 +23,8 @@ $formAction = $edit ? 'fin_voucher_edit.php?id=' . (int)$edit['id'] : $vt['new']
 
 $tableOk = fin_coa_table_ready($conn) && fin_voucher_tables_ready($conn);
 $err = '';
+// Payment and receipt vouchers carry supporting files (receipts, bank slips, bills).
+$hasFiles = $tableOk && in_array($type, FIN_ATTACH_VOUCHER_TYPES, true) && fin_attach_ready($conn);
 
 $form = [
     'date' => date('Y-m-d'),
@@ -55,21 +58,40 @@ if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
             'amount'      => (string)($_POST['line_amount'][$i] ?? ''),
         ];
     }
+    $written = [];
     try {
+        // Files are checked before anything is saved; voucher and files save together or not at all.
+        $checked = $hasFiles ? fin_attach_check($_FILES['files'] ?? []) : [];
+        $removeIds = ($hasFiles && $edit) ? array_map('intval', (array)($_POST['remove_file'] ?? [])) : [];
+        $conn->beginTransaction();
         if ($edit) {
             $id = (int)$edit['id'];
-            $done = fin_voucher_update($conn, $companyId, $id, $form, $userId) ? 'Changes saved.' : 'Nothing was changed.';
+            $changed = fin_voucher_update($conn, $companyId, $id, $form, $userId);
+            $filesBefore = $hasFiles ? count(fin_attach_list($conn, $companyId, $id)) : 0;
+            $written = $hasFiles ? fin_attach_save($conn, $companyId, $id, $checked, $removeIds, $userId) : [];
+            $filesChanged = $hasFiles && ($written || count(fin_attach_list($conn, $companyId, $id)) !== $filesBefore);
+            $done = ($changed || $filesChanged) ? 'Changes saved.' : 'Nothing was changed.';
         } else {
             $id = fin_voucher_create($conn, $companyId, $type, $form, $userId);
+            $written = $hasFiles ? fin_attach_save($conn, $companyId, $id, $checked, [], $userId) : [];
             $done = $vt['label'] . ' saved and posted.';
         }
+        $conn->commit();
         header('Location: fin_voucher_view.php?id=' . $id . '&msg=' . urlencode($done));
         exit;
-    } catch (InvalidArgumentException $e) {
-        $err = $e->getMessage();
     } catch (Throwable $e) {
-        error_log('fin_voucher_form: ' . $e->getMessage());
-        $err = 'The voucher could not be saved.';
+        if ($conn->inTransaction()) {
+            $conn->rollBack();
+        }
+        foreach ($written as $path) {
+            @unlink($path);
+        }
+        if ($e instanceof InvalidArgumentException) {
+            $err = $e->getMessage();
+        } else {
+            error_log('fin_voucher_form: ' . $e->getMessage());
+            $err = 'The voucher could not be saved.';
+        }
     }
 }
 
@@ -125,7 +147,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
     <li class="nav-item"><a class="nav-link" href="fin_supplier_payment_new.php">Pay a supplier</a></li>
   </ul>
   <?php endif; ?>
-  <form method="post" action="<?= h($formAction) ?>" id="vForm">
+  <form method="post" action="<?= h($formAction) ?>" id="vForm"<?= $hasFiles ? ' enctype="multipart/form-data"' : '' ?>>
     <?php csrf_field(); ?>
     <div class="card mb-3">
       <div class="card-body">
@@ -175,6 +197,26 @@ require __DIR__ . '/../includes/fin_layout_header.php';
       <div class="v-total"><span>Total (AED)</span><strong id="vTotal">0.00</strong></div>
       <?php endif; ?>
     </div>
+
+    <?php if ($hasFiles): $oldFiles = $edit ? fin_attach_list($conn, $companyId, (int)$edit['id']) : []; ?>
+    <div class="card mb-3">
+      <div class="card-body">
+        <label class="form-label fw-semibold mb-1" for="vFiles"><i class="bi bi-paperclip"></i> Attachments</label>
+        <?php foreach ($oldFiles as $f): ?>
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-1 small">
+          <a href="fin_attachment_file.php?id=<?= (int)$f['id'] ?>" target="_blank" rel="noopener"><?= h($f['file_name']) ?></a>
+          <span class="text-muted"><?= number_format((int)$f['file_size'] / 1024, 0) ?> KB</span>
+          <div class="form-check ms-2 mb-0">
+            <input class="form-check-input" type="checkbox" name="remove_file[]" value="<?= (int)$f['id'] ?>" id="rmf<?= (int)$f['id'] ?>">
+            <label class="form-check-label text-danger" for="rmf<?= (int)$f['id'] ?>">Remove</label>
+          </div>
+        </div>
+        <?php endforeach; ?>
+        <input type="file" class="form-control mt-1" id="vFiles" name="files[]" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp">
+        <div class="form-text">Optional. PDF or image (JPG, PNG, WEBP), up to 10 MB each. You can pick several.</div>
+      </div>
+    </div>
+    <?php endif; ?>
 
     <div class="d-flex gap-2">
       <button class="btn btn-primary" id="vSave"><?= $edit ? 'Save changes' : 'Save and post' ?></button>

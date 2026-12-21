@@ -42,6 +42,78 @@ if ($sel['period'] === 'quarter') {
     $periodLabel = 'Year ' . $sel['year'];
 }
 
+// Excel download of exactly what the page shows for the chosen period and account.
+if (($_GET['export'] ?? '') === 'xlsx' && $gl && !$err) {
+    $autoload = __DIR__ . '/../vendor/autoload.php';
+    if (file_exists($autoload)) {
+        require_once $autoload;
+    }
+    if (!class_exists('\PhpOffice\PhpSpreadsheet\Spreadsheet')) {
+        http_response_code(500);
+        exit('Excel library not available.');
+    }
+    $book = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+    $ws = $book->getActiveSheet();
+    $ws->setTitle('General Ledger');
+    $ws->setCellValue('A1', 'General Ledger - ' . ($company['name'] ?? ''));
+    $ws->setCellValue('A2', $periodLabel . ' (' . date('d M Y', strtotime($from)) . ' to ' . date('d M Y', strtotime($to)) . ')');
+    $ws->getStyle('A1')->getFont()->setBold(true)->setSize(14);
+    $heads = ['Account', 'Date', 'Voucher', 'Description', 'Partner', 'Debit (AED)', 'Credit (AED)', 'Balance (AED)', 'Dr/Cr'];
+    $ws->fromArray($heads, null, 'A4');
+    $ws->getStyle('A4:I4')->getFont()->setBold(true);
+    $r = 5;
+    // Balance is written as a positive number with Dr/Cr beside it, as on screen.
+    $bal = static function (float $b): array {
+        return abs($b) < 0.005 ? [0.0, ''] : [round(abs($b), 2), $b > 0 ? 'Dr' : 'Cr'];
+    };
+    foreach ($gl['accounts'] as $acc) {
+        $accName = $acc['code'] . ' ' . $acc['name'];
+        $ws->setCellValue('A' . $r, $accName);
+        $ws->getStyle("A$r:I$r")->getFont()->setBold(true);
+        $ws->getStyle("A$r:I$r")->getFill()->setFillType('solid')->getStartColor()->setRGB('EEF2F7');
+        $r++;
+        [$b, $s] = $bal((float)$acc['opening']);
+        $ws->fromArray([$accName, '', '', 'Opening balance', '', null, null, $b, $s], null, 'A' . $r);
+        $ws->getStyle("A$r:I$r")->getFont()->setItalic(true);
+        $r++;
+        foreach ($acc['lines'] as $l) {
+            [$b, $s] = $bal((float)$l['balance']);
+            $desc = ($l['description'] !== null && $l['description'] !== '') ? $l['description'] : ($l['party'] ?? '');
+            $ws->fromArray([
+                $accName,
+                \PhpOffice\PhpSpreadsheet\Shared\Date::PHPToExcel(strtotime($l['entry_date'] . ' 00:00:00 UTC')),
+                (string)$l['voucher_no'],
+                (string)$desc,
+                (string)($l['partner_name'] ?? ''),
+                (float)$l['debit'] > 0 ? round((float)$l['debit'], 2) : null,
+                (float)$l['credit'] > 0 ? round((float)$l['credit'], 2) : null,
+                $b,
+                $s,
+            ], null, 'A' . $r);
+            $ws->getStyle('B' . $r)->getNumberFormat()->setFormatCode('dd mmm yyyy');
+            $r++;
+        }
+        [$b, $s] = $bal((float)$acc['closing']);
+        $ws->fromArray([$accName, '', '', 'Closing balance', '', round((float)$acc['debit'], 2), round((float)$acc['credit'], 2), $b, $s], null, 'A' . $r);
+        $ws->getStyle("A$r:I$r")->getFont()->setBold(true);
+        $r += 2;
+    }
+    $ws->fromArray(['', '', '', 'Total for the period', '', round((float)$t['debit'], 2), round((float)$t['credit'], 2)], null, 'A' . $r);
+    $ws->getStyle("A$r:I$r")->getFont()->setBold(true);
+    $ws->getStyle('F5:H' . $r)->getNumberFormat()->setFormatCode('#,##0.00');
+    foreach (['A' => 34, 'B' => 13, 'C' => 14, 'D' => 50, 'E' => 26, 'F' => 15, 'G' => 15, 'H' => 16, 'I' => 6] as $col => $w) {
+        $ws->getColumnDimension($col)->setWidth($w);
+    }
+    $ws->freezePane('A5');
+
+    $file = 'General_Ledger_' . preg_replace('/[^A-Za-z0-9]+/', '_', (string)($company['name'] ?? 'company')) . '_' . $from . '_to_' . $to . '.xlsx';
+    header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    header('Content-Disposition: attachment; filename="' . $file . '"');
+    header('Cache-Control: max-age=0');
+    (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save('php://output');
+    exit;
+}
+
 $pageTitle = 'General Ledger';
 $finActive = 'gl';
 $pageSubtitle = ($tableOk && $company) ? $periodLabel : '';
@@ -117,6 +189,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
         </div>
         <div class="col-auto"><button class="btn btn-sm btn-primary">Show</button></div>
         <div class="col-auto ms-md-auto">
+          <a class="btn btn-sm btn-outline-success" href="?<?= h(http_build_query(array_merge($_GET, ['export' => 'xlsx']))) ?>"><i class="bi bi-file-earmark-excel"></i> Excel</a>
           <button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.print()"><i class="bi bi-printer"></i> Print</button>
         </div>
       </form>

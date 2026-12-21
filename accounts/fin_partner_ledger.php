@@ -11,6 +11,21 @@ $tableOk = fin_coa_table_ready($conn) && fin_voucher_tables_ready($conn);
 $partnerKey = (string)($_GET['partner'] ?? '');
 $err = '';
 
+$newErr = '';
+$newForm = ['kind' => 'supplier', 'name' => ''];
+// New customer or supplier, kept in Finance only; then its statement opens.
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'new_partner' && $tableOk && $company) {
+    csrf_verify();
+    $newForm = ['kind' => (string)($_POST['kind'] ?? ''), 'name' => (string)($_POST['name'] ?? '')];
+    try {
+        $key = fin_partner_create($conn, $companyId, $newForm['kind'], $newForm['name'], $userId);
+        header('Location: fin_partner_ledger.php?partner=' . rawurlencode($key) . '&added=1');
+        exit;
+    } catch (InvalidArgumentException | RuntimeException $e) {
+        $newErr = $e->getMessage();
+    }
+}
+
 $from = $to = date('Y-m-d');
 $ledger = null;
 $partners = [];
@@ -49,18 +64,21 @@ require __DIR__ . '/../includes/fin_layout_header.php';
     <div class="alert alert-warning">Run migrations/fin_chart_of_accounts.sql, fin_ledger_entries.sql, fin_vouchers.sql and fin_partners.sql first.</div>
   <?php elseif (!$company): ?>
     <div class="alert alert-warning">Select a company to see its tenants and suppliers.</div>
-  <?php elseif (!$partners): ?>
-    <div class="alert alert-info"><?= h($company['name']) ?> has no tenants or suppliers yet.</div>
   <?php else: ?>
+  <?php if (!empty($_GET['added'])): ?><div class="alert alert-success fin-noprint">Partner added. Choose it on a voucher line to post to it.</div><?php endif; ?>
+  <?php if ($newErr): ?><div class="alert alert-danger fin-noprint"><?= h($newErr) ?></div><?php endif; ?>
+  <?php if (!$partners): ?>
+    <div class="alert alert-info fin-noprint"><?= h($company['name']) ?> has no partners yet. Add one with <strong>New partner</strong>.</div>
+  <?php endif; ?>
 
   <div class="card mb-3 fin-noprint">
     <div class="card-body">
       <form method="get" class="row g-2 align-items-end">
         <div class="col-md-5">
-          <label class="form-label small mb-1" for="plPartner">Tenant / supplier</label>
+          <label class="form-label small mb-1" for="plPartner">Partner</label>
           <select class="form-select form-select-sm" id="plPartner" name="partner" required>
-            <option value="">Choose a tenant or supplier</option>
-            <?php foreach (FIN_PARTNER_KINDS as $k => $label): ?>
+            <option value="">Choose a partner</option>
+            <?php foreach (FIN_PARTNER_KINDS as $k => $label): if (!array_filter($partners, static fn($p) => $p['kind'] === $k)) { continue; } ?>
             <optgroup label="<?= h($label) ?>">
               <?php foreach ($partners as $p): if ($p['kind'] !== $k) { continue; } ?>
                 <option value="<?= h($p['key']) ?>" <?= $p['key'] === $partnerKey ? 'selected' : '' ?>><?= h($p['name']) ?></option>
@@ -79,8 +97,44 @@ require __DIR__ . '/../includes/fin_layout_header.php';
         </div>
         <div class="col-auto"><button class="btn btn-sm btn-primary">Show</button></div>
         <div class="col-auto ms-md-auto d-flex gap-2">
+          <button type="button" class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#newPartnerModal"><i class="bi bi-plus-lg"></i> New partner</button>
           <a href="fin_partner_balances.php?as_at=<?= h($to) ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left"></i> Partner Balances</a>
           <button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.print()"><i class="bi bi-printer"></i> Print</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal fade" id="newPartnerModal" tabindex="-1" aria-labelledby="newPartnerTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <form method="post" class="modal-content">
+        <?php csrf_field(); ?>
+        <input type="hidden" name="action" value="new_partner">
+        <div class="modal-header">
+          <h5 class="modal-title" id="newPartnerTitle">New partner</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label small mb-1">Type</label>
+            <div>
+              <?php foreach (['customer' => 'Customer', 'supplier' => 'Supplier'] as $k => $label): ?>
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="radio" name="kind" id="np_<?= $k ?>" value="<?= $k ?>" <?= $newForm['kind'] === $k ? 'checked' : '' ?> required>
+                <label class="form-check-label" for="np_<?= $k ?>"><?= $label ?></label>
+              </div>
+              <?php endforeach; ?>
+            </div>
+          </div>
+          <div>
+            <label class="form-label small mb-1" for="np_name">Name</label>
+            <input type="text" class="form-control" id="np_name" name="name" maxlength="150" value="<?= h($newForm['name']) ?>" required>
+          </div>
+          <p class="text-muted small mt-2 mb-0">Kept in Finance only for <?= h($company['name']) ?>. It does not appear in the Real Estate or Construction lists.</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button class="btn btn-sm btn-success">Add partner</button>
         </div>
       </form>
     </div>
@@ -93,7 +147,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
   <?php else: ?>
   <div class="card">
     <div class="card-header d-flex flex-wrap gap-2">
-      <span class="fw-bold me-auto"><?= h($ledger['partner']['name']) ?> <span class="badge text-bg-light border"><?= $ledger['partner']['kind'] === 'tenant' ? 'Tenant' : 'Supplier' ?></span></span>
+      <span class="fw-bold me-auto"><?= h($ledger['partner']['name']) ?> <span class="badge text-bg-light border"><?= h(FIN_PARTNER_KIND_ONE[$ledger['partner']['kind']] ?? '') ?></span></span>
       <span class="text-muted small"><?= h(date('d M Y', strtotime($from))) ?> to <?= h(date('d M Y', strtotime($to))) ?></span>
     </div>
     <div class="table-responsive">
@@ -130,5 +184,8 @@ require __DIR__ . '/../includes/fin_layout_header.php';
   <?php endif; ?>
   <?php endif; ?>
 <?php require __DIR__ . '/../includes/fin_layout_footer.php'; ?>
+<?php if ($newErr): ?>
+<script>document.addEventListener('DOMContentLoaded', () => bootstrap.Modal.getOrCreateInstance(document.getElementById('newPartnerModal')).show());</script>
+<?php endif; ?>
 </body>
 </html>

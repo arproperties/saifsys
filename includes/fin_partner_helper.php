@@ -18,9 +18,86 @@ const FIN_PARTNER_SOURCES = [
     're_vendor'   => ['kind' => 'supplier', 'table' => 're_vendors', 'name' => 'TRIM(p.vendor_name)'],
     'co_supplier' => ['kind' => 'supplier', 'table' => 'co_suppliers', 'name' => 'TRIM(p.supplier_name)'],
     'vendor'      => ['kind' => 'supplier', 'table' => 'vendors', 'name' => 'TRIM(p.name)'],
+    // Partners added on Finance > Partner Ledger. They live only in Finance and
+    // never show in the Real Estate or Construction lists.
+    'fin_customer' => ['kind' => 'customer', 'table' => 'fin_partner_list', 'name' => 'TRIM(p.name)', 'where' => "p.kind = 'customer'", 'own' => true],
+    'fin_supplier' => ['kind' => 'supplier', 'table' => 'fin_partner_list', 'name' => 'TRIM(p.name)', 'where' => "p.kind = 'supplier'", 'own' => true],
 ];
 
-const FIN_PARTNER_KINDS = ['tenant' => 'Tenants', 'supplier' => 'Suppliers'];
+const FIN_PARTNER_KINDS = ['tenant' => 'Tenants', 'customer' => 'Customers', 'supplier' => 'Suppliers'];
+/** One partner's kind, as a label. */
+const FIN_PARTNER_KIND_ONE = ['tenant' => 'Tenant', 'customer' => 'Customer', 'supplier' => 'Supplier'];
+
+/**
+ * Makes sure Finance's own partner list exists. Until it is checked in this
+ * request, its partners are left out of every lookup (so a page that never
+ * checks it still works before the table exists).
+ */
+function fin_partner_own_ready(PDO $conn): bool
+{
+    if (isset($GLOBALS['fin_partner_own_ok'])) {
+        return $GLOBALS['fin_partner_own_ok'];
+    }
+    try {
+        // Look first: creating a table ends any open transaction, even when it exists.
+        $chk = $conn->prepare("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fin_partner_list'");
+        $chk->execute();
+        if ((int)$chk->fetchColumn() === 1) {
+            return $GLOBALS['fin_partner_own_ok'] = true;
+        }
+        $conn->exec("CREATE TABLE IF NOT EXISTS `fin_partner_list` (
+            `id` int(11) NOT NULL AUTO_INCREMENT,
+            `company_id` int(11) NOT NULL,
+            `kind` enum('customer','supplier') NOT NULL,
+            `name` varchar(150) NOT NULL,
+            `created_by` int(11) DEFAULT NULL,
+            `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+            PRIMARY KEY (`id`),
+            KEY `idx_fin_pl_company` (`company_id`,`kind`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        $GLOBALS['fin_partner_own_ok'] = true;
+    } catch (PDOException $e) {
+        $GLOBALS['fin_partner_own_ok'] = false;
+    }
+    return $GLOBALS['fin_partner_own_ok'];
+}
+
+/** The partner sources usable now: Finance's own list only once it is known to exist. */
+function fin_partner_sources(): array
+{
+    $own = !empty($GLOBALS['fin_partner_own_ok']);
+    return array_filter(FIN_PARTNER_SOURCES, static fn($src) => $own || empty($src['own']));
+}
+
+/**
+ * Adds a customer or supplier to Finance's own list for the company and returns
+ * its key ("fin_supplier:3"). Refuses an empty name, or one already on the list
+ * of that kind.
+ */
+function fin_partner_create(PDO $conn, int $companyId, string $kind, string $name, int $userId): string
+{
+    $name = trim(preg_replace('/\s+/u', ' ', $name));
+    if (!in_array($kind, ['customer', 'supplier'], true)) {
+        throw new InvalidArgumentException('Choose Customer or Supplier.');
+    }
+    if ($name === '') {
+        throw new InvalidArgumentException('Enter the partner name.');
+    }
+    if (mb_strlen($name) > 150) {
+        throw new InvalidArgumentException('The name is too long (150 characters at most).');
+    }
+    if (!fin_partner_own_ready($conn)) {
+        throw new RuntimeException('The partner list could not be set up.');
+    }
+    $dup = $conn->prepare('SELECT id FROM fin_partner_list WHERE company_id = ? AND kind = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 1');
+    $dup->execute([$companyId, $kind, $name]);
+    if ($dup->fetchColumn()) {
+        throw new InvalidArgumentException('A ' . strtolower(FIN_PARTNER_KIND_ONE[$kind]) . ' with this name already exists.');
+    }
+    $conn->prepare('INSERT INTO fin_partner_list (company_id, kind, name, created_by) VALUES (?, ?, ?, ?)')
+        ->execute([$companyId, $kind, $name, $userId ?: null]);
+    return 'fin_' . $kind . ':' . (int)$conn->lastInsertId();
+}
 
 function fin_partner_ready(PDO $conn): bool
 {
@@ -33,7 +110,7 @@ function fin_partner_ready(PDO $conn): bool
 function fin_partner_name_sql(string $e): string
 {
     $sql = "CASE {$e}.partner_type";
-    foreach (FIN_PARTNER_SOURCES as $type => $src) {
+    foreach (fin_partner_sources() as $type => $src) {
         $sql .= " WHEN '{$type}' THEN (SELECT {$src['name']} FROM {$src['table']} p WHERE p.id = {$e}.partner_id)";
     }
     return $sql . ' END';
@@ -78,15 +155,18 @@ function fin_partner_parse(string $key): ?array
 function fin_partners(PDO $conn, int $companyId): array
 {
     $out = [];
-    foreach (FIN_PARTNER_SOURCES as $type => $src) {
-        $stmt = $conn->prepare("SELECT p.id, {$src['name']} AS name FROM {$src['table']} p WHERE p.company_id = ?");
+    fin_partner_own_ready($conn);
+    foreach (fin_partner_sources() as $type => $src) {
+        $where = isset($src['where']) ? ' AND ' . $src['where'] : '';
+        $stmt = $conn->prepare("SELECT p.id, {$src['name']} AS name FROM {$src['table']} p WHERE p.company_id = ?{$where}");
         $stmt->execute([$companyId]);
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
             $key = $type . ':' . (int)$r['id'];
             $out[$key] = ['key' => $key, 'kind' => $src['kind'], 'name' => (string)$r['name']];
         }
     }
-    uasort($out, static fn($a, $b) => [$a['kind'] !== 'tenant', mb_strtolower($a['name'])] <=> [$b['kind'] !== 'tenant', mb_strtolower($b['name'])]);
+    $order = array_flip(array_keys(FIN_PARTNER_KINDS));
+    uasort($out, static fn($a, $b) => [$order[$a['kind']], mb_strtolower($a['name'])] <=> [$order[$b['kind']], mb_strtolower($b['name'])]);
     return $out;
 }
 

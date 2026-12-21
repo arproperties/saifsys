@@ -2,7 +2,11 @@
 /**
  * Finance > Supplier Invoices (voucher type si).
  *
- * A supplier's bill, booked against a supplier of Vendor Management (re_vendors).
+ * A supplier's bill, booked against a supplier of the company from one of three
+ * lists (FIN_SI_SUPPLIER_SOURCES): Vendor Management (re_vendors), Construction
+ * suppliers (co_suppliers) or Finance's own suppliers (fin_partner_list). A
+ * supplier is passed around as its partner key, "co_supplier:12"; the tables
+ * keep the list in supplier_type and the id in vendor_id.
  * Each line is an expense (or asset) account with its amount before VAT; the
  * invoice carries one VAT rate, 5% or 0%. It posts:
  *   Dr each line account        net amount
@@ -43,7 +47,62 @@ function fin_si_ready(PDO $conn): bool
 {
     $chk = $conn->prepare("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('fin_supplier_invoices', 'fin_voucher_attachments', 'fin_settings')");
     $chk->execute();
-    return (int)$chk->fetchColumn() === 3 && fin_voucher_tables_ready($conn) && fin_partner_ready($conn);
+    return (int)$chk->fetchColumn() === 3 && fin_voucher_tables_ready($conn) && fin_partner_ready($conn) && fin_si_supplier_type_ready($conn);
+}
+
+/**
+ * Where a supplier can come from: partner type => its list. Each list is read
+ * for the selected company only.
+ */
+const FIN_SI_SUPPLIER_SOURCES = [
+    're_vendor'    => ['label' => 'Vendor Management', 'table' => 're_vendors', 'name' => 'vendor_name', 'active' => "status = 'active'"],
+    'co_supplier'  => ['label' => 'Construction suppliers', 'table' => 'co_suppliers', 'name' => 'supplier_name', 'active' => 'is_active = 1'],
+    'fin_supplier' => ['label' => 'Finance suppliers', 'table' => 'fin_partner_list', 'name' => 'name', 'active' => "kind = 'supplier'"],
+];
+
+/**
+ * Adds supplier_type to the supplier invoice and payment tables when missing.
+ * Rows from before it are Vendor Management suppliers (the default).
+ */
+function fin_si_supplier_type_ready(PDO $conn): bool
+{
+    if (isset($GLOBALS['fin_si_type_ok'])) {
+        return $GLOBALS['fin_si_type_ok'];
+    }
+    try {
+        foreach (['fin_supplier_invoices', 'fin_supplier_payments'] as $t) {
+            $chk = $conn->prepare("SELECT
+                (SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?),
+                (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'supplier_type')");
+            $chk->execute([$t, $t]);
+            [$hasTable, $hasCol] = array_map('intval', $chk->fetch(PDO::FETCH_NUM));
+            if ($hasTable && !$hasCol) {
+                $conn->exec("ALTER TABLE `$t` ADD COLUMN `supplier_type` varchar(20) NOT NULL DEFAULT 're_vendor' AFTER `company_id`");
+            }
+        }
+        $GLOBALS['fin_si_type_ok'] = true;
+    } catch (PDOException $e) {
+        error_log('fin_si_supplier_type_ready: ' . $e->getMessage());
+        $GLOBALS['fin_si_type_ok'] = false;
+    }
+    return $GLOBALS['fin_si_type_ok'];
+}
+
+/**
+ * A supplier as [type, id, key] from what a form sent: a key ("co_supplier:12")
+ * or a bare number, which is a Vendor Management supplier (as before the lists).
+ * Null when it is neither.
+ */
+function fin_si_supplier_parse($raw): ?array
+{
+    $raw = trim((string)$raw);
+    if (ctype_digit($raw) && (int)$raw > 0) {
+        $raw = 're_vendor:' . $raw;
+    }
+    if (!preg_match('/^([a-z_]+):([1-9][0-9]*)$/', $raw, $m) || !isset(FIN_SI_SUPPLIER_SOURCES[$m[1]])) {
+        return null;
+    }
+    return [$m[1], (int)$m[2], $m[1] . ':' . (int)$m[2]];
 }
 
 /** The company's saved settings: key => account id (null when not chosen). */
@@ -78,34 +137,62 @@ function fin_settings_save(PDO $conn, int $companyId, array $values, ?int $userI
     }
 }
 
-/** Active suppliers of Vendor Management for the company: id => name, by name. */
+/**
+ * The company's active suppliers from every list, by list then name:
+ * list label => [key => name]. Lists with none are left out.
+ */
+function fin_si_supplier_groups(PDO $conn, int $companyId): array
+{
+    fin_partner_own_ready($conn);
+    $out = [];
+    foreach (FIN_SI_SUPPLIER_SOURCES as $type => $src) {
+        if ($type === 'fin_supplier' && empty($GLOBALS['fin_partner_own_ok'])) {
+            continue;
+        }
+        $chk = $conn->prepare("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?");
+        $chk->execute([$src['table']]);
+        if (!(int)$chk->fetchColumn()) {
+            continue;
+        }
+        $stmt = $conn->prepare("SELECT id, TRIM({$src['name']}) AS name FROM {$src['table']} WHERE company_id = ? AND {$src['active']} ORDER BY TRIM({$src['name']})");
+        $stmt->execute([$companyId]);
+        foreach ($stmt->fetchAll(PDO::FETCH_KEY_PAIR) as $id => $name) {
+            $out[$src['label']][$type . ':' . (int)$id] = (string)$name;
+        }
+    }
+    return $out;
+}
+
+/** The company's active suppliers from every list: key => name. */
 function fin_si_suppliers(PDO $conn, int $companyId): array
 {
-    $stmt = $conn->prepare("SELECT id, TRIM(vendor_name) FROM re_vendors WHERE company_id = ? AND status = 'active' ORDER BY vendor_name");
-    $stmt->execute([$companyId]);
-    return array_map('strval', $stmt->fetchAll(PDO::FETCH_KEY_PAIR));
+    $out = [];
+    foreach (fin_si_supplier_groups($conn, $companyId) as $list) {
+        $out += $list;
+    }
+    return $out;
 }
 
 /**
  * The account last booked for each supplier, so the form can suggest it:
- * vendor id => account id (the first line of the supplier's latest invoice).
+ * supplier key => account id (the first line of the supplier's latest invoice).
  */
 function fin_si_last_accounts(PDO $conn, int $companyId): array
 {
     $stmt = $conn->prepare("
-        SELECT s.vendor_id, e.account_id
+        SELECT s.supplier_type, s.vendor_id, e.account_id
           FROM fin_supplier_invoices s
           JOIN fin_vouchers v ON v.id = s.voucher_id AND v.status = 'posted'
           JOIN fin_ledger_entries e ON e.voucher_id = s.voucher_id AND e.line_no = 1
          WHERE s.company_id = ?
            AND s.voucher_id = (SELECT MAX(s2.voucher_id) FROM fin_supplier_invoices s2
                                  JOIN fin_vouchers v2 ON v2.id = s2.voucher_id AND v2.status = 'posted'
-                                WHERE s2.company_id = s.company_id AND s2.vendor_id = s.vendor_id)
+                                WHERE s2.company_id = s.company_id AND s2.supplier_type = s.supplier_type AND s2.vendor_id = s.vendor_id)
     ");
     $stmt->execute([$companyId]);
     $out = [];
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        $out[(int)$r['vendor_id']] = (int)$r['account_id'];
+        $out[$r['supplier_type'] . ':' . (int)$r['vendor_id']] = (int)$r['account_id'];
     }
     return $out;
 }
@@ -113,20 +200,23 @@ function fin_si_last_accounts(PDO $conn, int $companyId): array
 /**
  * Check what was entered for a supplier invoice and work out what it posts.
  *
- * $data: vendor_id, invoice_no, date (invoice date), narration (description),
+ * $data: vendor_id (the supplier key, or a bare Vendor Management id), invoice_no,
+ * date (invoice date), narration (description),
  * vat_rate ('5' or '0'), vat_amount (optional; worked out when blank) and
  * lines, each [account_id, description, amount] with the amount before VAT.
- * Returns vendor_id, vendor (name), invoice_no, date, narration, vat_rate, net,
+ * Returns supplier (key), supplier_type, vendor_id (the id in its list), vendor
+ * (name), invoice_no, date, narration, vat_rate, net,
  * vat, total and postings ([account id, description, debit, credit, partner]).
  * Throws InvalidArgumentException with a message fit to show the user.
  */
 function fin_si_prepare(PDO $conn, int $companyId, array $data): array
 {
-    $vendorId = (int)($data['vendor_id'] ?? 0);
+    $sup = fin_si_supplier_parse($data['vendor_id'] ?? '');
     $suppliers = fin_si_suppliers($conn, $companyId);
-    if (!isset($suppliers[$vendorId])) {
+    if (!$sup || !isset($suppliers[$sup[2]])) {
         throw new InvalidArgumentException('Choose the supplier.');
     }
+    [$supplierType, $vendorId, $supplierKey] = $sup;
     $invoiceNo = trim((string)($data['invoice_no'] ?? ''));
     if ($invoiceNo === '') {
         throw new InvalidArgumentException('Enter the supplier invoice number.');
@@ -213,30 +303,36 @@ function fin_si_prepare(PDO $conn, int $companyId, array $data): array
         throw new InvalidArgumentException('The invoice total is too large.');
     }
 
-    $supplier = $suppliers[$vendorId];
+    $supplier = $suppliers[$supplierKey];
     if ($vat > 0) {
         $postings[] = [$vatId, 'Input VAT ' . $invoiceNo, $vat, 0.0, null];
     }
-    $postings[] = [$payableId, mb_substr($supplier . ' inv ' . $invoiceNo, 0, 255), 0.0, $total, 're_vendor:' . $vendorId];
+    $postings[] = [$payableId, mb_substr($supplier . ' inv ' . $invoiceNo, 0, 255), 0.0, $total, $supplierKey];
 
     return [
-        'vendor_id' => $vendorId, 'vendor' => mb_substr($supplier, 0, 150), 'invoice_no' => $invoiceNo,
+        'supplier' => $supplierKey, 'supplier_type' => $supplierType, 'vendor_id' => $vendorId, 'vendor' => mb_substr($supplier, 0, 150), 'invoice_no' => $invoiceNo,
         'date' => $date, 'narration' => $narration, 'vat_rate' => $rate,
         'net' => $net, 'vat' => $vat, 'total' => $total, 'postings' => $postings,
     ];
 }
 
 /** Refuses an invoice number this supplier already has on a posted invoice (other than $exceptId). */
-function fin_si_check_duplicate(PDO $conn, int $companyId, int $vendorId, string $invoiceNo, int $exceptId = 0): void
+function fin_si_check_duplicate(PDO $conn, int $companyId, string $supplierKey, string $invoiceNo, int $exceptId = 0): void
 {
+    $sup = fin_si_supplier_parse($supplierKey);
+    if (!$sup) {
+        throw new InvalidArgumentException('Choose the supplier.');
+    }
+    [$type, $vendorId] = $sup;
     // Lock the supplier, so two people booking the same number at once cannot both get in.
-    $conn->prepare("SELECT id FROM re_vendors WHERE id = ? AND company_id = ? FOR UPDATE")->execute([$vendorId, $companyId]);
+    $table = FIN_SI_SUPPLIER_SOURCES[$type]['table'];
+    $conn->prepare("SELECT id FROM {$table} WHERE id = ? AND company_id = ? FOR UPDATE")->execute([$vendorId, $companyId]);
     $stmt = $conn->prepare("
         SELECT v.voucher_no FROM fin_supplier_invoices s
           JOIN fin_vouchers v ON v.id = s.voucher_id AND v.status = 'posted'
-         WHERE s.company_id = ? AND s.vendor_id = ? AND TRIM(s.invoice_no) = ? AND s.voucher_id <> ?
+         WHERE s.company_id = ? AND s.supplier_type = ? AND s.vendor_id = ? AND TRIM(s.invoice_no) = ? AND s.voucher_id <> ?
          LIMIT 1");
-    $stmt->execute([$companyId, $vendorId, $invoiceNo, $exceptId]);
+    $stmt->execute([$companyId, $type, $vendorId, $invoiceNo, $exceptId]);
     $dup = $stmt->fetchColumn();
     if ($dup !== false) {
         throw new InvalidArgumentException("This supplier's invoice {$invoiceNo} is already booked as {$dup}.");
@@ -311,6 +407,34 @@ function fin_attach_store(PDO $conn, int $companyId, int $voucherId, array $chec
     return $written;
 }
 
+/** Voucher types whose files are attached on the voucher form: petty cash, payment, receipt (a supplier invoice has its own). */
+const FIN_ATTACH_VOUCHER_TYPES = ['pc', 'pv', 'rv'];
+
+/** Whether the attachments table exists. */
+function fin_attach_ready(PDO $conn): bool
+{
+    $chk = $conn->prepare("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fin_voucher_attachments'");
+    $chk->execute();
+    return (int)$chk->fetchColumn() === 1;
+}
+
+/**
+ * Attach checked files to a voucher and mark $removeIds (its own files only) as
+ * removed. Call inside the transaction that saves the voucher. Returns the paths
+ * written, so a caller whose transaction fails can delete them again.
+ */
+function fin_attach_save(PDO $conn, int $companyId, int $voucherId, array $checked, array $removeIds, ?int $userId): array
+{
+    if ($removeIds) {
+        $kept = array_map('intval', array_column(fin_attach_list($conn, $companyId, $voucherId), 'id'));
+        $rm = $conn->prepare("UPDATE fin_voucher_attachments SET removed_by = ?, removed_at = NOW() WHERE id = ? AND voucher_id = ? AND company_id = ?");
+        foreach (array_intersect(array_map('intval', $removeIds), $kept) as $rid) {
+            $rm->execute([$userId, $rid, $voucherId, $companyId]);
+        }
+    }
+    return $checked ? fin_attach_store($conn, $companyId, $voucherId, $checked, $userId) : [];
+}
+
 /** Files attached to a voucher and not removed, oldest first. */
 function fin_attach_list(PDO $conn, int $companyId, int $voucherId): array
 {
@@ -340,13 +464,13 @@ function fin_si_create(PDO $conn, int $companyId, array $data, array $checked, ?
         $conn->beginTransaction();
     }
     try {
-        fin_si_check_duplicate($conn, $companyId, $p['vendor_id'], $p['invoice_no']);
+        fin_si_check_duplicate($conn, $companyId, $p['supplier'], $p['invoice_no']);
         $voucherNo = fin_voucher_next_no($conn, $companyId, 'si', $p['date']);
         $conn->prepare("INSERT INTO fin_vouchers (company_id, type, voucher_no, voucher_date, party, reference, narration, amount, created_by) VALUES (?,?,?,?,?,?,?,?,?)")
             ->execute([$companyId, 'si', $voucherNo, $p['date'], $p['vendor'], $p['invoice_no'], $p['narration'], $p['total'], $userId]);
         $voucherId = (int)$conn->lastInsertId();
-        $conn->prepare("INSERT INTO fin_supplier_invoices (voucher_id, company_id, vendor_id, invoice_no, vat_rate, net_amount, vat_amount, total_amount) VALUES (?,?,?,?,?,?,?,?)")
-            ->execute([$voucherId, $companyId, $p['vendor_id'], $p['invoice_no'], $p['vat_rate'], $p['net'], $p['vat'], $p['total']]);
+        $conn->prepare("INSERT INTO fin_supplier_invoices (voucher_id, company_id, supplier_type, vendor_id, invoice_no, vat_rate, net_amount, vat_amount, total_amount) VALUES (?,?,?,?,?,?,?,?,?)")
+            ->execute([$voucherId, $companyId, $p['supplier_type'], $p['vendor_id'], $p['invoice_no'], $p['vat_rate'], $p['net'], $p['vat'], $p['total']]);
         fin_voucher_post_lines($conn, $companyId, $voucherId, $p['date'], $p['postings'], $userId);
         $written = fin_attach_store($conn, $companyId, $voucherId, $checked, $userId, $move);
         fin_voucher_log($conn, $companyId, $voucherId, 'created', $userId, null, fin_voucher_snapshot($conn, $companyId, $voucherId));
@@ -386,12 +510,12 @@ function fin_si_update(PDO $conn, int $companyId, int $id, array $data, array $c
             throw new InvalidArgumentException('A deleted invoice cannot be edited.');
         }
         $p = fin_si_prepare($conn, $companyId, $data);
-        fin_si_check_duplicate($conn, $companyId, $p['vendor_id'], $p['invoice_no'], $id);
+        fin_si_check_duplicate($conn, $companyId, $p['supplier'], $p['invoice_no'], $id);
         // Payments already settle part of it: same supplier, and no less than what is paid.
         $allocated = fin_voucher_links($conn, $companyId, $id)['allocated'];
         if ($allocated > 0) {
             $current = fin_si_get($conn, $companyId, $id);
-            if ((int)$current['vendor_id'] !== $p['vendor_id']) {
+            if ($current['supplier_type'] . ':' . (int)$current['vendor_id'] !== $p['supplier']) {
                 throw new InvalidArgumentException('Payments are allocated to this invoice, so its supplier cannot change. Remove the allocations first.');
             }
             if ($p['total'] + 0.004 < $allocated) {
@@ -408,8 +532,8 @@ function fin_si_update(PDO $conn, int $companyId, int $id, array $data, array $c
 
         $conn->prepare("UPDATE fin_vouchers SET voucher_date = ?, party = ?, reference = ?, narration = ?, amount = ? WHERE id = ? AND company_id = ?")
             ->execute([$p['date'], $p['vendor'], $p['invoice_no'], $p['narration'], $p['total'], $id, $companyId]);
-        $conn->prepare("UPDATE fin_supplier_invoices SET vendor_id = ?, invoice_no = ?, vat_rate = ?, net_amount = ?, vat_amount = ?, total_amount = ? WHERE voucher_id = ? AND company_id = ?")
-            ->execute([$p['vendor_id'], $p['invoice_no'], $p['vat_rate'], $p['net'], $p['vat'], $p['total'], $id, $companyId]);
+        $conn->prepare("UPDATE fin_supplier_invoices SET supplier_type = ?, vendor_id = ?, invoice_no = ?, vat_rate = ?, net_amount = ?, vat_amount = ?, total_amount = ? WHERE voucher_id = ? AND company_id = ?")
+            ->execute([$p['supplier_type'], $p['vendor_id'], $p['invoice_no'], $p['vat_rate'], $p['net'], $p['vat'], $p['total'], $id, $companyId]);
         $conn->prepare("DELETE FROM fin_ledger_entries WHERE voucher_id = ? AND company_id = ?")->execute([$id, $companyId]);
         fin_voucher_post_lines($conn, $companyId, $id, $p['date'], $p['postings'], $userId);
         if ($removeIds) {
@@ -438,10 +562,11 @@ function fin_si_update(PDO $conn, int $companyId, int $id, array $data, array $c
     }
 }
 
-/** A supplier invoice's own details (vendor_id, invoice_no, vat_rate, net, vat, total), or null. */
+/** A supplier invoice's own details (supplier_type, vendor_id, invoice_no, vat_rate, net, vat, total), or null. */
 function fin_si_get(PDO $conn, int $companyId, int $voucherId): ?array
 {
-    $stmt = $conn->prepare("SELECT vendor_id, invoice_no, vat_rate, net_amount, vat_amount, total_amount FROM fin_supplier_invoices WHERE voucher_id = ? AND company_id = ?");
+    fin_si_supplier_type_ready($conn);
+    $stmt = $conn->prepare("SELECT supplier_type, vendor_id, invoice_no, vat_rate, net_amount, vat_amount, total_amount FROM fin_supplier_invoices WHERE voucher_id = ? AND company_id = ?");
     $stmt->execute([$voucherId, $companyId]);
     $r = $stmt->fetch(PDO::FETCH_ASSOC);
     return $r ?: null;
@@ -462,7 +587,7 @@ function fin_si_form_data(PDO $conn, int $companyId, array $v): array
         ];
     }
     return [
-        'vendor_id'  => $si ? (int)$si['vendor_id'] : 0,
+        'vendor_id'  => $si ? $si['supplier_type'] . ':' . (int)$si['vendor_id'] : '',
         'invoice_no' => $si ? (string)$si['invoice_no'] : (string)$v['reference'],
         'date'       => $v['voucher_date'],
         'narration'  => (string)$v['narration'],

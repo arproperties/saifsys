@@ -15,6 +15,20 @@ $err = '';
 if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
     try {
+        // Add files to a payment or receipt voucher (also one that cannot be edited, like a supplier payment).
+        if (($_POST['action'] ?? '') === 'add_files') {
+            $fv = fin_voucher_get($conn, $companyId, $id);
+            if (!$fv || $fv['status'] !== 'posted' || !in_array($fv['type'], FIN_ATTACH_VOUCHER_TYPES, true) || !fin_attach_ready($conn)) {
+                throw new InvalidArgumentException('Files cannot be added to this voucher.');
+            }
+            $checked = fin_attach_check($_FILES['files'] ?? []);
+            if (!$checked) {
+                throw new InvalidArgumentException('Choose a file to attach.');
+            }
+            fin_attach_save($conn, $companyId, $id, $checked, [], $userId);
+            header('Location: fin_voucher_view.php?id=' . $id . '&msg=' . urlencode(count($checked) === 1 ? 'File attached.' : count($checked) . ' files attached.'));
+            exit;
+        }
         if (($_POST['action'] ?? '') !== 'delete') {
             throw new InvalidArgumentException('Unknown action.');
         }
@@ -37,7 +51,9 @@ $type = $v ? $v['type'] : 'jv';
 $vt = FIN_VOUCHER_TYPES[$type];
 // A supplier invoice also shows its VAT split and the files attached to it.
 $si = ($v && $type === 'si' && fin_si_ready($conn)) ? fin_si_get($conn, $companyId, $id) : null;
-$files = $si ? fin_attach_list($conn, $companyId, $id) : [];
+// Payment and receipt vouchers have files too.
+$attachOn = $v && in_array($type, FIN_ATTACH_VOUCHER_TYPES, true) && fin_attach_ready($conn);
+$files = ($si || $attachOn) ? fin_attach_list($conn, $companyId, $id) : [];
 // What this voucher is tied to: a supplier payment, an advance journal, the allocations.
 $links = $v ? fin_voucher_links($conn, $companyId, $id) : ['supplier_payment' => false, 'transfer' => false, 'allocated' => 0.0];
 $sp = ($v && $links['supplier_payment']) ? fin_sp_get($conn, $companyId, $id) : null;
@@ -193,7 +209,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
         <?php $left = round((float)$sp['amount'] - $links['allocated'], 2); ?>
         <?php if ($sp['mode'] !== 'bills' && $v['status'] === 'posted'): ?>
         <span class="ms-auto text-muted small"><?= number_format($left, 2) ?> AED not linked yet</span>
-        <?php if ($left > 0): ?><a class="btn btn-sm btn-outline-primary fin-noprint" href="fin_supplier_allocations.php?vendor=<?= (int)$sp['vendor_id'] ?>&payment=<?= (int)$v['id'] ?>#link">Link to invoices</a><?php endif; ?>
+        <?php if ($left > 0): ?><a class="btn btn-sm btn-outline-primary fin-noprint" href="fin_supplier_allocations.php?vendor=<?= h(rawurlencode($sp['supplier'])) ?>&payment=<?= (int)$v['id'] ?>#link">Link to invoices</a><?php endif; ?>
         <?php endif; ?>
       <?php endif; ?>
     </div>
@@ -224,7 +240,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
   </div>
   <?php endif; ?>
 
-  <?php if ($si): ?>
+  <?php if ($si || $attachOn): ?>
   <div class="card mt-3 fin-noprint">
     <div class="card-header">Supporting documents</div>
     <ul class="list-group list-group-flush">
@@ -239,6 +255,17 @@ require __DIR__ . '/../includes/fin_layout_header.php';
       <li class="list-group-item text-muted">No file attached.</li>
     <?php endif; ?>
     </ul>
+    <?php if ($attachOn && $v['status'] === 'posted'): ?>
+    <div class="card-footer">
+      <form method="post" enctype="multipart/form-data" class="d-flex flex-wrap gap-2 align-items-center">
+        <?php csrf_field(); ?>
+        <input type="hidden" name="action" value="add_files">
+        <input type="file" class="form-control form-control-sm" style="max-width: 420px" name="files[]" multiple required accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp">
+        <button class="btn btn-sm btn-outline-primary"><i class="bi bi-paperclip"></i> Attach</button>
+        <span class="text-muted small">PDF or image, up to 10 MB each.</span>
+      </form>
+    </div>
+    <?php endif; ?>
   </div>
   <?php endif; ?>
 

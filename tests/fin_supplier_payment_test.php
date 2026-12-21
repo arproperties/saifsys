@@ -115,17 +115,17 @@ try {
         array_map(static fn($l) => [$l['code'], $l['debit'], $l['credit'], fin_partner_key($l['partner_type'], $l['partner_id'])], $v['lines']));
     check('A-1 paid', 0.0, $outstanding($i1));
     check('A-2 partly paid', 400.0, $outstanding($i2));
-    check('open invoices of Acme', ['SI-2026-0002', 'SI-2026-0003'], array_column(fin_sp_invoices($conn, $a, $acme), 'voucher_no'));
+    check('open invoices of Acme', ['SI-2026-0002', 'SI-2026-0003'], array_column(fin_sp_invoices($conn, $a, 're_vendor:' . $acme), 'voucher_no'));
     check('supplier owes less', -5400.0, $balance('2110001', $acme));
-    check('status badges', ['Paid', 'Partly paid', 'Unpaid'], array_map(static fn($r) => strip_tags(fin_sp_status_badge((float)$r['total_amount'], $r['paid'])), array_slice(fin_sp_invoices($conn, $a, $acme, false), 0, 3)));
-    check('bills payment has nothing to allocate later', [], fin_sp_unallocated($conn, $a, $acme));
+    check('status badges', ['Paid', 'Partly paid', 'Unpaid'], array_map(static fn($r) => strip_tags(fin_sp_status_badge((float)$r['total_amount'], $r['paid'])), array_slice(fin_sp_invoices($conn, $a, 're_vendor:' . $acme, false), 0, 3)));
+    check('bills payment has nothing to allocate later', [], fin_sp_unallocated($conn, $a, 're_vendor:' . $acme));
     check('cannot edit a supplier payment', 'A supplier payment cannot be edited. Delete it and enter it again.', refusal(static fn() => fin_voucher_update($conn, $a, $p1, fin_voucher_form_data(fin_voucher_get($conn, $a, $p1)), 5)));
 
     // 3. Advance on 15 April, invoice A-3 dated 31 August.
     $p2 = fin_sp_create($conn, $a, array_merge($pay, ['date' => '2026-04-15', 'amount' => '5,000']), 5);
     $v = fin_voucher_get($conn, $a, $p2);
     check('advance: Dr advance account for the supplier', ['1120002', '5000.00', 're_vendor:' . $acme], [$v['lines'][0]['code'], $v['lines'][0]['debit'], fin_partner_key($v['lines'][0]['partner_type'], $v['lines'][0]['partner_id'])]);
-    check('advance waits to be allocated', [[$p2, 5000.0]], array_map(static fn($r) => [(int)$r['id'], $r['remaining']], fin_sp_unallocated($conn, $a, $acme)));
+    check('advance waits to be allocated', [[$p2, 5000.0]], array_map(static fn($r) => [(int)$r['id'], $r['remaining']], fin_sp_unallocated($conn, $a, 're_vendor:' . $acme)));
     check('payable untouched by advance', -5400.0, $balance('2110001', $acme));
     check('advance balance', 5000.0, $balance('1120002', $acme));
 
@@ -166,11 +166,11 @@ try {
     fin_sp_allocate($conn, $a, $p3, [$i2 => '400', $i3 => '1000'], 6);
     check('no journal for on-account link', $vouchersBefore, (int)$conn->query("SELECT COUNT(*) FROM fin_vouchers WHERE company_id = $a")->fetchColumn());
     check('A-2 paid by two payments', 0.0, $outstanding($i2));
-    check('1,600 of it left', [[$p3, 1600.0]], array_map(static fn($r) => [(int)$r['id'], $r['remaining']], array_values(array_filter(fin_sp_unallocated($conn, $a, $acme), static fn($r) => (int)$r['id'] === $p3))));
+    check('1,600 of it left', [[$p3, 1600.0]], array_map(static fn($r) => [(int)$r['id'], $r['remaining']], array_values(array_filter(fin_sp_unallocated($conn, $a, 're_vendor:' . $acme), static fn($r) => (int)$r['id'] === $p3))));
 
     // 8. Deleting: an invoice frees its payments; a payment reopens its invoices.
     fin_voucher_delete($conn, $a, $i3, 1);
-    check('deleting A-3 frees the payment', 3000.0 - 400.0, array_column(fin_sp_unallocated($conn, $a, $acme), 'remaining', 'id')[$p3]);
+    check('deleting A-3 frees the payment', 3000.0 - 400.0, array_column(fin_sp_unallocated($conn, $a, 're_vendor:' . $acme), 'remaining', 'id')[$p3]);
     fin_voucher_delete($conn, $a, $p1, 1);
     check('deleting the bills payment reopens A-1', 1000.0, $outstanding($i1));
     check('A-2 keeps its on-account part', 200.0, $outstanding($i2));
@@ -178,6 +178,45 @@ try {
     // 9. Another company sees none of it.
     check('other company: no invoices', [], fin_sp_invoices($conn, $b));
     check('other company cannot allocate', 'Payment not found in this company.', refusal(static fn() => fin_sp_allocate($conn, $b, $p3, [$i1 => '1'])));
+
+    // 10. Construction and Finance suppliers: booked, paid and linked like Vendor Management ones.
+    $conn->prepare("INSERT INTO co_suppliers (company_id, supplier_name, is_active) VALUES (?, 'ZZ Test Cement', 1)")->execute([$a]);
+    $cement = 'co_supplier:' . (int)$conn->lastInsertId();
+    $conn->prepare("INSERT INTO co_suppliers (company_id, supplier_name, is_active) VALUES (?, 'ZZ Test Other Co', 1)")->execute([$b]);
+    $otherCo = 'co_supplier:' . (int)$conn->lastInsertId();
+    $steel = fin_partner_create($conn, $a, 'supplier', 'ZZ Test Steel', 1);
+    $groups = fin_si_supplier_groups($conn, $a);
+    check('lists: Construction and Finance suppliers of this company', [true, true, false],
+        [isset($groups['Construction suppliers'][$cement]), isset($groups['Finance suppliers'][$steel]), isset(fin_si_suppliers($conn, $a)[$otherCo])]);
+    check("another company's Construction supplier refused", 'Choose the supplier.', refusal(static fn() => fin_sp_create($conn, $a, ['date' => '2026-09-01', 'cash_account_id' => $bank, 'vendor_id' => $otherCo, 'mode' => 'on_account', 'amount' => '1'])));
+    $tmp = tempnam(sys_get_temp_dir(), 'fin');
+    $ic = fin_si_create($conn, $a, ['vendor_id' => $cement, 'invoice_no' => 'C-1', 'date' => '2026-09-01', 'narration' => 'Cement', 'vat_rate' => '0',
+        'lines' => [['account_id' => $cleaning, 'amount' => '700']]], [[$tmp, 'inv.pdf', 'pdf', 10]], 1, static fn($f, $t) => true);
+    $is = fin_si_create($conn, $a, ['vendor_id' => $steel, 'invoice_no' => 'C-1', 'date' => '2026-09-02', 'narration' => 'Steel', 'vat_rate' => '0',
+        'lines' => [['account_id' => $cleaning, 'amount' => '900']]], [[$tmp, 'inv.pdf', 'pdf', 10]], 1, static fn($f, $t) => true);
+    unlink($tmp);
+    check('same invoice no. allowed for different lists', true, $ic > 0 && $is > 0);
+    check('duplicate refused within one supplier', true, str_contains(refusal(static fn() => fin_si_check_duplicate($conn, $a, $cement, 'C-1')), 'already booked'));
+    check('invoice remembers its list', ['co_supplier', 'fin_supplier'], [fin_si_get($conn, $a, $ic)['supplier_type'], fin_si_get($conn, $a, $is)['supplier_type']]);
+    check('edit form gets the key back', $cement, fin_si_form_data($conn, $a, fin_voucher_get($conn, $a, $ic))['vendor_id']);
+    check('open invoices by supplier', [['C-1'], ['C-1']], [array_column(fin_sp_invoices($conn, $a, $cement), 'invoice_no'), array_column(fin_sp_invoices($conn, $a, $steel), 'invoice_no')]);
+    $pc = fin_sp_create($conn, $a, ['date' => '2026-09-05', 'cash_account_id' => $bank, 'vendor_id' => $cement, 'mode' => 'bills', 'allocations' => [$ic => '700'], 'reference' => '', 'narration' => '']);
+    check('Construction supplier paid against bill', 0.0, $outstanding($ic));
+    check('payment remembers its supplier', $cement, fin_sp_get($conn, $a, $pc)['supplier']);
+    $ps = fin_sp_create($conn, $a, ['date' => '2026-09-06', 'cash_account_id' => $bank, 'vendor_id' => $steel, 'mode' => 'on_account', 'amount' => '500', 'reference' => '', 'narration' => '']);
+    check('Finance supplier on-account waits', [[$ps, 500.0]], array_map(static fn($r) => [(int)$r['id'], $r['remaining']], fin_sp_unallocated($conn, $a, $steel)));
+    check('cannot link to another supplier\'s invoice', true, str_contains(refusal(static fn() => fin_sp_allocate($conn, $a, $ps, [$ic => '1'])), 'not an open invoice'));
+    fin_sp_allocate($conn, $a, $ps, [$is => '500'], 1);
+    check('Finance supplier linked', 400.0, $outstanding($is));
+    check('Finance supplier link listed', 1, count(fin_sp_vendor_allocations($conn, $a, $steel)));
+    $partnerBal = static function (string $key) use ($conn, $a): float {
+        [$t, $id] = explode(':', $key);
+        $s = $conn->prepare("SELECT COALESCE(SUM(debit - credit), 0) FROM fin_ledger_entries WHERE company_id = ? AND partner_type = ? AND partner_id = ? AND is_void = 0");
+        $s->execute([$a, $t, (int)$id]);
+        return round((float)$s->fetchColumn(), 2);
+    };
+    check('partner balances', [0.0, -400.0], [$partnerBal($cement), $partnerBal($steel)]);
+    check('partner ledger names them', ['ZZ Test Cement', 'ZZ Test Steel'], [fin_partners($conn, $a)[$cement]['name'] ?? null, fin_partners($conn, $a)[$steel]['name'] ?? null]);
 } finally {
     $conn->rollBack();
 }

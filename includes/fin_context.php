@@ -6,6 +6,7 @@
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/db_connect.php';
 require_once __DIR__ . '/fin_coa_helper.php';
+require_once __DIR__ . '/fin_partner_helper.php';
 require_once __DIR__ . '/branding.php';
 require_once __DIR__ . '/url_helper.php';
 require_role(['Owner', 'Admin', 'Account'], $conn);
@@ -22,3 +23,5 @@ $userId = (int)current_user_id();
 $companyId = (int)(current_company_id($conn) ?: 0);
 $company = $companyId > 0 ? get_company($conn, $companyId) : null;
 $userCompanies = get_user_companies($conn, $userId);
+// Finance's own partner list (customers and suppliers added on Partner Ledger).
+fin_partner_own_ready($conn);

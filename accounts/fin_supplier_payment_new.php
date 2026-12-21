@@ -9,10 +9,11 @@ require_once __DIR__ . '/../includes/fin_supplier_payment_helper.php';
 
 $tableOk = fin_coa_table_ready($conn) && fin_sp_ready($conn);
 $err = '';
+$hasFiles = $tableOk && fin_attach_ready($conn);
 $form = [
     'date' => date('Y-m-d'),
     'cash_account_id' => 0,
-    'vendor_id' => (int)($_GET['vendor'] ?? 0),
+    'vendor_id' => (string)($_GET['vendor'] ?? ''),
     'mode' => 'bills',
     'amount' => '',
     'reference' => '',
@@ -26,17 +27,31 @@ if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $form[$k] = trim((string)($_POST[$k] ?? ''));
     }
     $form['cash_account_id'] = (int)($_POST['cash_account_id'] ?? 0);
-    $form['vendor_id'] = (int)($_POST['vendor_id'] ?? 0);
+    $form['vendor_id'] = (string)($_POST['vendor_id'] ?? '');
     $form['allocations'] = array_map('strval', (array)($_POST['alloc'] ?? []));
+    $written = [];
     try {
+        // Files are checked first; the payment and its files save together or not at all.
+        $checked = $hasFiles ? fin_attach_check($_FILES['files'] ?? []) : [];
+        $conn->beginTransaction();
         $id = fin_sp_create($conn, $companyId, $form, $userId);
+        $written = $hasFiles ? fin_attach_save($conn, $companyId, $id, $checked, [], $userId) : [];
+        $conn->commit();
         header('Location: fin_voucher_view.php?id=' . $id . '&msg=' . urlencode('Supplier payment saved and posted.'));
         exit;
-    } catch (InvalidArgumentException $e) {
-        $err = $e->getMessage();
     } catch (Throwable $e) {
-        error_log('fin_supplier_payment_new: ' . $e->getMessage());
-        $err = 'The payment could not be saved.';
+        if ($conn->inTransaction()) {
+            $conn->rollBack();
+        }
+        foreach ($written as $path) {
+            @unlink($path);
+        }
+        if ($e instanceof InvalidArgumentException) {
+            $err = $e->getMessage();
+        } else {
+            error_log('fin_supplier_payment_new: ' . $e->getMessage());
+            $err = 'The payment could not be saved.';
+        }
     }
 }
 
@@ -45,12 +60,17 @@ $cashAccounts = $ready ? fin_voucher_cash_accounts($conn, $companyId, 'pv') : []
 if (!$form['cash_account_id'] && count($cashAccounts) === 1) {
     $form['cash_account_id'] = (int)$cashAccounts[0]['id'];
 }
-$suppliers = $ready ? fin_si_suppliers($conn, $companyId) : [];
+$supplierGroups = $ready ? fin_si_supplier_groups($conn, $companyId) : [];
+$suppliers = [];
+foreach ($supplierGroups as $list) {
+    $suppliers += $list;
+}
+$formSupplier = fin_si_supplier_parse($form['vendor_id'])[2] ?? '';
 $settings = $ready ? fin_settings_get($conn, $companyId) : [];
 // Every open invoice, grouped by supplier, for the Against Bills table.
 $openBySupplier = [];
 foreach ($ready ? fin_sp_invoices($conn, $companyId) : [] as $r) {
-    $openBySupplier[(int)$r['vendor_id']][] = [
+    $openBySupplier[$r['supplier']][] = [
         'id' => (int)$r['id'], 'no' => $r['voucher_no'], 'inv' => $r['invoice_no'],
         'date' => date('d M Y', strtotime($r['voucher_date'])), 'total' => (float)$r['total_amount'], 'outstanding' => $r['outstanding'],
     ];
@@ -74,7 +94,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
   <?php elseif (!$company): ?>
     <div class="alert alert-warning">Select a company to pay a supplier.</div>
   <?php elseif (!$suppliers): ?>
-    <div class="alert alert-info">This company has no active suppliers in Vendor Management yet.</div>
+    <div class="alert alert-info">This company has no active suppliers yet. Add one on <a href="fin_supplier_invoice_new.php">New Supplier Invoice</a> or Partner Ledger.</div>
   <?php else: ?>
 
   <ul class="nav nav-tabs mb-3 fin-noprint">
@@ -86,7 +106,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
     <div class="alert alert-warning">Choose the supplier payable and supplier advance accounts in <a href="fin_settings.php">Finance Settings</a> first.</div>
   <?php endif; ?>
 
-  <form method="post" id="pForm">
+  <form method="post" id="pForm"<?= $hasFiles ? ' enctype="multipart/form-data"' : '' ?>>
     <?php csrf_field(); ?>
     <div class="card mb-3">
       <div class="card-body">
@@ -108,8 +128,12 @@ require __DIR__ . '/../includes/fin_layout_header.php';
             <label class="form-label small mb-1" for="pVendor">Supplier</label>
             <select class="form-select" id="pVendor" name="vendor_id" required>
               <option value="">Choose a supplier</option>
-              <?php foreach ($suppliers as $sid => $sname): ?>
-                <option value="<?= (int)$sid ?>" <?= (int)$sid === (int)$form['vendor_id'] ? 'selected' : '' ?>><?= h($sname) ?></option>
+              <?php foreach ($supplierGroups as $label => $list): ?>
+              <optgroup label="<?= h($label) ?>">
+                <?php foreach ($list as $key => $sname): ?>
+                <option value="<?= h($key) ?>" <?= $key === $formSupplier ? 'selected' : '' ?>><?= h($sname) ?></option>
+                <?php endforeach; ?>
+              </optgroup>
               <?php endforeach; ?>
             </select>
           </div>
@@ -156,6 +180,16 @@ require __DIR__ . '/../includes/fin_layout_header.php';
       <div class="me-auto"></div>
       <div class="text-end"><span class="d-block small text-muted">Total paid (AED)</span><strong id="pTotal">0.00</strong></div>
     </div>
+
+    <?php if ($hasFiles): ?>
+    <div class="card mb-3">
+      <div class="card-body">
+        <label class="form-label fw-semibold mb-1" for="pFiles"><i class="bi bi-paperclip"></i> Attachments</label>
+        <input type="file" class="form-control" id="pFiles" name="files[]" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp">
+        <div class="form-text">Optional. PDF or image (JPG, PNG, WEBP), up to 10 MB each. You can pick several.</div>
+      </div>
+    </div>
+    <?php endif; ?>
 
     <div class="d-flex gap-2">
       <button class="btn btn-primary" id="pSave">Save and post</button>

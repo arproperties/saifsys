@@ -15,7 +15,7 @@ $tableOk = fin_coa_table_ready($conn) && fin_si_ready($conn);
 $err = '';
 
 $form = [
-    'vendor_id' => 0,
+    'vendor_id' => (string)($_GET['vendor'] ?? ''),
     'invoice_no' => '',
     'date' => date('Y-m-d'),
     'narration' => '',
@@ -27,9 +27,24 @@ if ($tableOk && $edit) {
     $form = fin_si_form_data($conn, $companyId, $edit);
 }
 
-if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
+// A new Finance supplier, added from the supplier box; the form opens again with it chosen.
+$newErr = '';
+$newName = '';
+if ($tableOk && $company && !$edit && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'new_supplier') {
     csrf_verify();
-    $form['vendor_id'] = (int)($_POST['vendor_id'] ?? 0);
+    $newName = (string)($_POST['name'] ?? '');
+    try {
+        $key = fin_partner_create($conn, $companyId, 'supplier', $newName, $userId);
+        header('Location: ' . $formAction . '?vendor=' . rawurlencode($key) . '&added=1');
+        exit;
+    } catch (InvalidArgumentException | RuntimeException $e) {
+        $newErr = $e->getMessage();
+    }
+}
+
+if ($tableOk && $company && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') !== 'new_supplier') {
+    csrf_verify();
+    $form['vendor_id'] = (string)($_POST['vendor_id'] ?? '');
     $form['invoice_no'] = (string)($_POST['invoice_no'] ?? '');
     $form['date'] = trim((string)($_POST['date'] ?? ''));
     $form['narration'] = (string)($_POST['narration'] ?? '');
@@ -70,7 +85,12 @@ if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $ready = $tableOk && $company;
 $accounts = $ready ? fin_voucher_ledger_accounts($conn, $companyId) : [];
-$suppliers = $ready ? fin_si_suppliers($conn, $companyId) : [];
+$supplierGroups = $ready ? fin_si_supplier_groups($conn, $companyId) : [];
+$suppliers = [];
+foreach ($supplierGroups as $list) {
+    $suppliers += $list;
+}
+$formSupplier = fin_si_supplier_parse($form['vendor_id'])[2] ?? '';
 $lastAccounts = $ready ? fin_si_last_accounts($conn, $companyId) : [];
 $settings = $ready ? fin_settings_get($conn, $companyId) : [];
 $files = ($ready && $edit) ? fin_attach_list($conn, $companyId, (int)$edit['id']) : [];
@@ -106,6 +126,8 @@ require __DIR__ . '/../includes/fin_layout_header.php';
 ?>
 
   <?php if ($err): ?><div class="alert alert-danger"><?= h($err) ?></div><?php endif; ?>
+  <?php if ($newErr): ?><div class="alert alert-danger"><?= h($newErr) ?></div><?php endif; ?>
+  <?php if (!empty($_GET['added'])): ?><div class="alert alert-success">Supplier added and chosen below.</div><?php endif; ?>
 
   <?php if (!$tableOk): ?>
     <div class="alert alert-warning">Run migrations/fin_supplier_invoices.sql first.</div>
@@ -113,9 +135,10 @@ require __DIR__ . '/../includes/fin_layout_header.php';
     <div class="alert alert-warning">Select a company to book a supplier invoice.</div>
   <?php elseif (!$accounts): ?>
     <div class="alert alert-info">This company has no active accounts yet. <a href="fin_chart_of_accounts.php">Set up the chart of accounts</a> first.</div>
-  <?php elseif (!$suppliers): ?>
-    <div class="alert alert-info">This company has no active suppliers in Vendor Management yet.</div>
   <?php else: ?>
+  <?php if (!$suppliers): ?>
+    <div class="alert alert-info">This company has no active suppliers yet.<?= $edit ? '' : ' Add one with <strong>New supplier</strong> below.' ?></div>
+  <?php endif; ?>
 
   <?php if ($settingsMissing): ?>
     <div class="alert alert-warning">Choose the supplier payable and Input VAT accounts in <a href="fin_settings.php">Finance Settings</a> before booking an invoice.</div>
@@ -127,11 +150,18 @@ require __DIR__ . '/../includes/fin_layout_header.php';
       <div class="card-body">
         <div class="row g-3">
           <div class="col-md-6 col-lg-4">
-            <label class="form-label small mb-1" for="vVendor">Supplier</label>
+            <div class="d-flex justify-content-between align-items-end">
+              <label class="form-label small mb-1" for="vVendor">Supplier</label>
+              <?php if (!$edit): ?><button type="button" class="btn btn-link btn-sm p-0 mb-1" data-bs-toggle="modal" data-bs-target="#newSupplierModal"><i class="bi bi-plus-lg"></i> New supplier</button><?php endif; ?>
+            </div>
             <select class="form-select" id="vVendor" name="vendor_id" required>
               <option value="">Choose a supplier</option>
-              <?php foreach ($suppliers as $sid => $sname): ?>
-                <option value="<?= (int)$sid ?>" <?= (int)$sid === (int)$form['vendor_id'] ? 'selected' : '' ?>><?= h($sname) ?></option>
+              <?php foreach ($supplierGroups as $label => $list): ?>
+              <optgroup label="<?= h($label) ?>">
+                <?php foreach ($list as $key => $sname): ?>
+                <option value="<?= h($key) ?>" <?= $key === $formSupplier ? 'selected' : '' ?>><?= h($sname) ?></option>
+                <?php endforeach; ?>
+              </optgroup>
               <?php endforeach; ?>
             </select>
           </div>
@@ -208,8 +238,35 @@ require __DIR__ . '/../includes/fin_layout_header.php';
       <a href="<?= h($edit ? 'fin_voucher_view.php?id=' . (int)$edit['id'] : $vt['list']) ?>" class="btn btn-outline-secondary">Cancel</a>
     </div>
   </form>
+
+  <?php if (!$edit): ?>
+  <div class="modal fade" id="newSupplierModal" tabindex="-1" aria-labelledby="newSupplierTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <form method="post" action="<?= h($formAction) ?>" class="modal-content">
+        <?php csrf_field(); ?>
+        <input type="hidden" name="action" value="new_supplier">
+        <div class="modal-header">
+          <h5 class="modal-title" id="newSupplierTitle">New supplier</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <label class="form-label small mb-1" for="ns_name">Supplier name</label>
+          <input type="text" class="form-control" id="ns_name" name="name" maxlength="150" value="<?= h($newName) ?>" required>
+          <p class="text-muted small mt-2 mb-0">Kept in Finance only for <?= h($company['name']) ?>. It does not appear in Real Estate or Construction. Anything already typed on the invoice is cleared, so add the supplier first.</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button class="btn btn-sm btn-success">Add supplier</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  <?php endif; ?>
   <?php endif; ?>
 <?php require __DIR__ . '/../includes/fin_layout_footer.php'; ?>
+<?php if ($newErr): ?>
+<script>document.addEventListener('DOMContentLoaded', () => bootstrap.Modal.getOrCreateInstance(document.getElementById('newSupplierModal')).show());</script>
+<?php endif; ?>
 <script>
 (function () {
   const form = document.getElementById('vForm');

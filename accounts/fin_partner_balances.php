@@ -73,7 +73,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
   </div>
 
   <?php if (!$bal['rows']): ?>
-    <div class="alert alert-info">No entries carry a <?= $kind === 'supplier' ? 'supplier' : ($kind === 'tenant' ? 'tenant' : 'tenant or supplier') ?> up to this date. Choose one on a voucher line (Tenant / supplier), or post a lease, and it shows here.</div>
+    <div class="alert alert-info">No entries carry a <?= $kind !== '' ? strtolower(FIN_PARTNER_KIND_ONE[$kind]) : 'partner' ?> up to this date. Choose one on a voucher line (Tenant / supplier), or post a lease, and it shows here.</div>
   <?php else: ?>
   <div class="card">
     <div class="table-responsive">
@@ -83,7 +83,7 @@ require __DIR__ . '/../includes/fin_layout_header.php';
         <?php foreach ($bal['rows'] as $r): ?>
           <tr>
             <td><a href="fin_partner_ledger.php?partner=<?= h(rawurlencode($r['key'])) ?><?= h($ledgerPeriod) ?>"><?= h($r['name']) ?></a></td>
-            <td><?= $r['kind'] === 'tenant' ? 'Tenant' : 'Supplier' ?></td>
+            <td><?= h(FIN_PARTNER_KIND_ONE[$r['kind']] ?? '') ?></td>
             <td class="v-num"><?= number_format($r['debit'], 2) ?></td>
             <td class="v-num"><?= number_format($r['credit'], 2) ?></td>
             <td class="v-num fw-semibold"><?= h(fin_balance_label($r['balance'])) ?></td>
