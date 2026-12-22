@@ -30,7 +30,8 @@ window.finSearchable = function (root) {
   if (typeof jQuery === 'undefined' || !jQuery.fn.select2) return; // plain dropdowns if the library did not load
   jQuery(root || document).find('select').addBack('select').each(function () {
     const $s = jQuery(this);
-    if ($s.hasClass('select2-hidden-accessible')) return;
+    // data-plain keeps a dropdown plain (a long table of them would be slow).
+    if ($s.hasClass('select2-hidden-accessible') || this.hasAttribute('data-plain')) return;
     const size = $s.hasClass('form-select-sm') ? 'select2--small' : '';
     const $modal = $s.closest('.modal');
     $s.select2({
