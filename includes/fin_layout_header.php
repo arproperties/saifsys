@@ -75,6 +75,7 @@ $finSelfPath = $finReturnPath ?? strtok($_SERVER['REQUEST_URI'] ?? '', '?');
     <a href="<?= h($appBase) ?>/accounts/fin_allocations.php" class="slink <?= $finActive === 'alc' ? 'active' : '' ?>"><span class="sicon"><i class="bi bi-calendar2-range"></i></span><span class="slabel">Allocations</span></a>
     <a href="<?= h($appBase) ?>/accounts/fin_assets.php" class="slink <?= $finActive === 'assets' ? 'active' : '' ?>"><span class="sicon"><i class="bi bi-truck"></i></span><span class="slabel">Fixed Assets</span></a>
     <a href="<?= h($appBase) ?>/accounts/fin_supplier_allocations.php" class="slink <?= $finActive === 'alloc' ? 'active' : '' ?>"><span class="sicon"><i class="bi bi-link-45deg"></i></span><span class="slabel">Supplier Allocations</span></a>
+    <a href="<?= h($appBase) ?>/accounts/fin_supplier_groups.php" class="slink <?= $finActive === 'sgroups' ? 'active' : '' ?>"><span class="sicon"><i class="bi bi-diagram-3"></i></span><span class="slabel">Supplier Groups</span></a>
     <a href="<?= h($appBase) ?>/accounts/fin_lease_posting.php" class="slink <?= $finActive === 'lease' ? 'active' : '' ?>"><span class="sicon"><i class="bi bi-building-check"></i></span><span class="slabel">Lease Posting</span></a>
     <a href="<?= h($appBase) ?>/accounts/fin_voucher_history.php" class="slink <?= $finActive === 'history' ? 'active' : '' ?>"><span class="sicon"><i class="bi bi-clock-history"></i></span><span class="slabel">Voucher History</span></a>
 

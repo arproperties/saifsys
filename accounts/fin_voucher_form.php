@@ -9,6 +9,7 @@
 require_once __DIR__ . '/../includes/fin_context.php';
 require_once __DIR__ . '/../includes/fin_voucher_helper.php';
 require_once __DIR__ . '/../includes/fin_supplier_invoice_helper.php';
+require_once __DIR__ . '/../includes/fin_partner_group_helper.php';
 
 $edit = $finEditVoucher ?? null;
 $type = (string)($finVoucherType ?? $_GET['type'] ?? 'jv');
@@ -25,6 +26,8 @@ $tableOk = fin_coa_table_ready($conn) && fin_voucher_tables_ready($conn);
 $err = '';
 // Payment and receipt vouchers carry supporting files (receipts, bank slips, bills).
 $hasFiles = $tableOk && in_array($type, FIN_ATTACH_VOUCHER_TYPES, true) && fin_attach_ready($conn);
+// Supplier groups: checked here, before any transaction, as it may create its table.
+$groupsOk = $tableOk && fin_pgroup_ready($conn);
 
 $form = [
     'date' => date('Y-m-d'),
@@ -76,6 +79,10 @@ if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
             $written = $hasFiles ? fin_attach_save($conn, $companyId, $id, $checked, [], $userId) : [];
             $done = $vt['label'] . ' saved and posted.';
         }
+        // A supplier with no group yet keeps the group account used here.
+        if ($groupsOk) {
+            fin_pgroup_learn($conn, $companyId, $form['lines'], $userId);
+        }
         $conn->commit();
         header('Location: fin_voucher_view.php?id=' . $id . '&msg=' . urlencode($done));
         exit;
@@ -97,6 +104,23 @@ if ($tableOk && $company && $_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $accounts = ($tableOk && $company) ? fin_voucher_ledger_accounts($conn, $companyId) : [];
 $partners = ($tableOk && $company) ? fin_partners($conn, $companyId) : [];
+// Each supplier's group account (Finance > Supplier Groups), and the accounts a
+// picked supplier may replace: the group accounts and Suspense.
+$supplierAccount = [];
+$replaceable = [];
+if ($groupsOk && $company) {
+    foreach (fin_pgroup_suppliers($conn, $companyId) as $key => $r) {
+        if ($r['account_id']) {
+            $supplierAccount[$key] = (int)$r['account_id'];
+        }
+    }
+    $replaceable = array_column(fin_pgroup_accounts($conn, $companyId), 'id');
+    foreach ($accounts as $a) {
+        if (preg_match('/suspense/i', (string)$a['name'])) {
+            $replaceable[] = (int)$a['id'];
+        }
+    }
+}
 $cashAccounts = ($tableOk && $company && !$isJv) ? fin_voucher_cash_accounts($conn, $companyId, $type) : [];
 if (!$isJv && !$form['cash_account_id'] && count($cashAccounts) === 1) {
     $form['cash_account_id'] = (int)$cashAccounts[0]['id'];
@@ -235,6 +259,9 @@ require __DIR__ . '/../includes/fin_layout_header.php';
   // The tenants and suppliers a line can belong to.
   const PARTNERS = <?= json_encode(array_map(static fn($p) => ['key' => $p['key'], 'kind' => $p['kind'], 'name' => $p['name']], array_values($partners)), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
   const PARTNER_KINDS = <?= json_encode(FIN_PARTNER_KINDS) ?>;
+  // Supplier => its group account, filled in when the supplier is picked.
+  const SUPPLIER_ACCOUNT = <?= json_encode((object)$supplierAccount) ?>;
+  const REPLACEABLE = <?= json_encode(array_map('strval', array_values(array_unique($replaceable)))) ?>;
   const INITIAL = <?= json_encode($form['lines'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
   const body = document.getElementById('vLines');
   const cash = document.getElementById('vCash');
@@ -312,6 +339,14 @@ require __DIR__ . '/../includes/fin_layout_header.php';
         if (group.children.length) psel.appendChild(group);
       });
       if (data.partner) psel.value = data.partner;
+      // Picking a supplier fills the account with its group, unless another
+      // account (bank charges, an expense) was already chosen on purpose.
+      psel.addEventListener('change', () => {
+        const to = SUPPLIER_ACCOUNT[psel.value];
+        if (!to || (sel.value !== '' && !REPLACEABLE.includes(sel.value))) return;
+        if (cash && String(to) === cash.value) return;
+        window.finSetSelect(sel, String(to));
+      });
       par.appendChild(el('label', '', 'Tenant / supplier'));
       par.appendChild(psel);
       row.appendChild(par);
