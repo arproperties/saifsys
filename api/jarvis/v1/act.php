@@ -18,6 +18,7 @@
  *   POST ?module=realestate_renewal&action=quote|start|rent|status|convert -> a lease renewal run from Reem, step by step
  *   POST ?module=ars_renewal&action=quote|extend|moving_out|overstay -> an ARS stay renewed or ended from Reem
  *   POST ?module=ars_payment&action=quote|record -> a payment received on an ARS booking, recorded from Reem
+ *   POST ?module=ars_block&action=quote|create -> an ARS unit's dates blocked (maintenance, owner use, Airbnb block, hold)
  */
 
 declare(strict_types=1);
@@ -25,7 +26,7 @@ declare(strict_types=1);
 define('JARVIS_ACT', true);
 
 // The modules that can act. Each is modules/<name>.php.
-const JARVIS_ACT_MODULES = ['ars_booking', 'ars_renewal', 'ars_payment', 'realestate_renewal'];
+const JARVIS_ACT_MODULES = ['ars_booking', 'ars_renewal', 'ars_payment', 'ars_block', 'realestate_renewal'];
 
 require_once __DIR__ . '/../../../includes/db_connect.php';
 

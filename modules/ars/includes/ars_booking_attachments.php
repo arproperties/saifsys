@@ -230,7 +230,9 @@ function ars_booking_attachment_upload(
 
     $stored = bin2hex(random_bytes(16)) . '.' . $ext;
     $dest = $dir . '/' . $stored;
-    if (!move_uploaded_file((string)$file['tmp_name'], $dest)) {
+    // A file the Jarvis door wrote to a temp path itself ('jarvis' => true) is moved; a browser upload must be a real upload.
+    $saved = !empty($file['jarvis']) ? @rename((string)$file['tmp_name'], $dest) : move_uploaded_file((string)$file['tmp_name'], $dest);
+    if (!$saved) {
         return ['success' => false, 'error' => 'Could not save uploaded file.', 'attachment' => null];
     }
 

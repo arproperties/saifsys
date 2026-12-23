@@ -22,6 +22,11 @@
  *   twice) and expected_balance (the balance on the card the person approved: a different one
  *   is refused, nothing recorded).
  *
+ * Either action may also carry `receipt` {file_name, data_base64}: a photo or PDF of the receipt (10 MB at
+ * most). `record` files it on the booking under Payment Receipts, linked to the payment, as the booking page's
+ * upload does. If the payment is recorded but the file is refused, the answer says so (receipt.saved = false):
+ * the payment stands.
+ *
  * Who may pay in, and how much (for example never more than the balance due) is Reem's rule for
  * its agent, not enforced here: this door does what the booking page does, which takes any
  * amount above zero. It answers balance_before and balance_after so the caller can apply its rule.
@@ -43,6 +48,7 @@ require_once $root . '/modules/ars/includes/ars_helpers.php';
 require_once $root . '/modules/ars/includes/ars_pricing.php';
 require_once $root . '/modules/ars/includes/ars_account_roles.php';
 require_once $root . '/modules/ars/includes/ars_booking_balance.php';
+require_once $root . '/modules/ars/includes/ars_booking_attachments.php';
 require_once $root . '/modules/ars/includes/ars_activity.php';
 require_once $root . '/modules/ars/includes/ars_guest_notifications.php';
 require_once $root . '/modules/ars/includes/ars_accounting.php';
@@ -166,6 +172,32 @@ function jarvis_pay_input(PDO $conn, array $in, array $b): array
     ];
 }
 
+/** The receipt in the body, written to a temp file in the shape a browser upload has: null when none was sent. */
+function jarvis_pay_receipt(array $in): ?array
+{
+    $r = $in['receipt'] ?? null;
+    if (!is_array($r) || trim((string)($r['data_base64'] ?? '')) === '') {
+        return null;
+    }
+    $bin = base64_decode((string)$r['data_base64'], true);
+    if ($bin === false || $bin === '') {
+        jarvis_pay_fail('bad_receipt', 'receipt.data_base64 is not valid base64.');
+    }
+    if (strlen($bin) > 10 * 1024 * 1024) {
+        jarvis_pay_fail('bad_receipt', 'The receipt file is over 10 MB.');
+    }
+    $name = preg_replace('/[^\w.\- ()]+/u', '_', (string)($r['file_name'] ?? 'receipt')) ?: 'receipt';
+    if (!preg_match('/\.[A-Za-z0-9]{2,5}$/', $name)) {
+        $name .= '.jpg';
+    }
+    if (!in_array(strtolower(pathinfo($name, PATHINFO_EXTENSION)), ars_booking_attachment_allowed_extensions(), true)) {
+        jarvis_pay_fail('bad_receipt', 'That file type is not allowed for a receipt (use a photo or PDF). Nothing was recorded.');
+    }
+    $tmp = tempnam(sys_get_temp_dir(), 'jrc');
+    file_put_contents($tmp, $bin);
+    return ['name' => $name, 'tmp_name' => $tmp, 'size' => strlen($bin), 'error' => UPLOAD_ERR_OK, 'jarvis' => true];
+}
+
 function jarvis_pay_summary(array $b, array $p, array $bal): array
 {
     return [
@@ -180,13 +212,19 @@ function jarvis_pay_summary(array $b, array $p, array $bal): array
 if ($action === 'quote') {
     $b = jarvis_pay_booking($conn, $in);
     $p = jarvis_pay_input($conn, $in, $b);
-    jarvis_api_send(['ok' => true, 'quote' => jarvis_pay_summary($b, $p, jarvis_pay_balance($conn, $b))]);
+    $rc = jarvis_pay_receipt($in);
+    if ($rc) {
+        @unlink($rc['tmp_name']);
+    }
+    jarvis_api_send(['ok' => true, 'quote' => jarvis_pay_summary($b, $p, jarvis_pay_balance($conn, $b)) + ['receipt' => $rc ? $rc['name'] : null]]);
 }
 
 // ---------- record ----------
 ars_ensure_payment_total_column($conn);
 $requestId = preg_replace('/[^A-Za-z0-9:_-]/', '', mb_substr((string)($in['request_id'] ?? ''), 0, 80));
 $tag = $requestId !== '' ? "[Reem request $requestId]" : '';
+
+$receiptFile = jarvis_pay_receipt($in);
 
 $conn->beginTransaction();
 try {
@@ -200,6 +238,9 @@ try {
         $dup->execute([$bookingId, '%' . $tag . '%']);
         if ($row = $dup->fetch(PDO::FETCH_ASSOC)) {
             $conn->rollBack();
+            if ($receiptFile) {
+                @unlink($receiptFile['tmp_name']);
+            }
             jarvis_api_send(['ok' => true, 'recorded' => ['already_done' => true, 'payment_id' => (int)$row['id'], 'amount' => (float)$row['amount']]]);
         }
     }
@@ -237,6 +278,9 @@ try {
     if ($conn->inTransaction()) {
         $conn->rollBack();
     }
+    if ($receiptFile) {
+        @unlink($receiptFile['tmp_name']);
+    }
     jarvis_pay_fail('record_failed', 'The payment was not recorded: ' . $e->getMessage(), 500);
 }
 
@@ -266,9 +310,22 @@ try {
 } catch (Throwable $ignored) {
 }
 
+// The receipt file, after the payment stands: a refused file never undoes it.
+$receiptOut = null;
+if ($receiptFile) {
+    try {
+        $up = ars_booking_attachment_upload($conn, $cid, $bookingId, $receiptFile, (int)$actorId, 'payment_receipt', $paymentId);
+        $receiptOut = ['saved' => (bool)$up['success'], 'error' => $up['error'] ?? null, 'attachment_id' => $up['attachment']['id'] ?? null];
+    } catch (Throwable $e) {
+        $receiptOut = ['saved' => false, 'error' => $e->getMessage(), 'attachment_id' => null];
+    }
+    @unlink($receiptFile['tmp_name']);
+}
+
 $after = jarvis_pay_balance($conn, $b);
 jarvis_api_send(['ok' => true, 'recorded' => [
     'already_done' => false, 'payment_id' => $paymentId, 'booking_number' => $b['booking_number'],
     'amount' => $p['amount'], 'balance_before' => $bal['balance'], 'balance_after' => $after['balance'],
     'payment_status' => $b['payment_status'] ?? null, 'journal_id' => $journal['journal_id'] ?? null,
+    'receipt' => $receiptOut,
 ]]);
