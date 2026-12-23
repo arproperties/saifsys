@@ -170,15 +170,30 @@ $arsApplyExtensionEdit = static function (array $entry, array $in) use ($conn, $
 
     // Billed and money already received on it: its invoice cannot be reversed. A new price is posted as the
     // difference instead (as the original stay's price is): an adjustment invoice if higher, a credit note tied
-    // to this invoice if lower. Its dates cannot change.
+    // to this invoice if lower. Its dates change only as a deliberate amendment (amend_dates=1 and a reason): the
+    // invoice is still left alone, and the dates move on the period, with the booking's check-out following.
     if ($rebill) {
         $docSt = $conn->prepare("SELECT * FROM ars_financial_documents WHERE id = ? AND booking_id = ? AND company_id = ?
             AND status NOT IN ('draft', 'voided', 'reversed')");
         $docSt->execute([(int)$entry['document_id'], $bookingId, $arsCompanyId]);
         $doc = $docSt->fetch(PDO::FETCH_ASSOC);
         if ($doc && (float)$doc['balance_due'] < (float)$doc['total_amount'] - 0.009) {
-            if ($in['from'] !== (string)$entry['extended_from'] || $in['to'] !== (string)$entry['extended_to']) {
-                return ['success' => false, 'error' => 'This period is billed and paid, so its dates cannot change. Change only its price, or add a new period.'];
+            $datesMoved = $in['from'] !== (string)$entry['extended_from'] || $in['to'] !== (string)$entry['extended_to'];
+            $amendReason = mb_substr(trim((string)($_POST['reason'] ?? '')), 0, 500);
+            if ($datesMoved) {
+                if (($_POST['amend_dates'] ?? '') !== '1' || mb_strlen($amendReason) < 5) {
+                    return ['success' => false, 'error' => 'This period is billed and paid. Its dates change only as an amendment: confirm it and write the reason (a few words at least).'];
+                }
+                if ($in['from'] < (string)($booking['check_in'] ?? '')) {
+                    return ['success' => false, 'error' => 'A period cannot start before the check-in (' . $booking['check_in'] . ').'];
+                }
+                // The periods of a booking must not overlap one another.
+                $ov = $conn->prepare("SELECT extended_from, extended_to FROM ars_booking_extension_log
+                    WHERE booking_id = ? AND company_id = ? AND id <> ? AND extended_from < ? AND extended_to > ? LIMIT 1");
+                $ov->execute([$bookingId, $arsCompanyId, $entryId, $in['to'], $in['from']]);
+                if ($clash = $ov->fetch(PDO::FETCH_ASSOC)) {
+                    return ['success' => false, 'error' => 'These dates overlap another period (' . $clash['extended_from'] . ' to ' . $clash['extended_to'] . ').'];
+                }
             }
             require_once __DIR__ . '/includes/ars_accounting.php';
             require_once __DIR__ . '/includes/ars_financial_adapter.php';
@@ -191,8 +206,14 @@ $arsApplyExtensionEdit = static function (array $entry, array $in) use ($conn, $
             $diff = round($new - $old, 2);
             $desc = 'Extension ' . date('d M Y', strtotime((string)$entry['extended_from'])) . ' to ' . date('d M Y', strtotime((string)$entry['extended_to']))
                 . ' (' . ($doc['document_number'] ?? '') . ') price corrected: AED ' . number_format($old, 2) . ' → AED ' . number_format($new, 2);
+            if ($datesMoved) {
+                $desc .= '; dates amended to ' . date('d M Y', strtotime($in['from'])) . ' to ' . date('d M Y', strtotime($in['to'])) . ' (' . $amendReason . ')';
+            }
             $key = 'extfix:' . $entryId . ':' . $old . ':' . $new . ':' . md5((string)microtime(true));
-            if ($diff > 0) {
+            $r = ['success' => true, 'document_id' => null, 'document_number' => null];
+            if (abs($diff) < 0.005) {
+                // dates only: the invoice is already right, so there is no document to post
+            } elseif ($diff > 0) {
                 $r = ars_adapter_create_adjustment_invoice($conn, $booking, [
                     'user_id' => $userId, 'amount_net' => $diff, 'description' => $desc,
                     'account_role' => 'ROOM_REVENUE', 'idempotency_key' => $key,
@@ -229,15 +250,16 @@ $arsApplyExtensionEdit = static function (array $entry, array $in) use ($conn, $
                         ->execute([$bookingId, mb_substr($desc, 0, 255), -$split['net'], -$split['net'], $r['document_id'] ?? null]);
                 }
             }
-            $conn->prepare("UPDATE ars_booking_extension_log SET rate_per_night = ?, amount = ?, note = ? WHERE id = ? AND booking_id = ? AND company_id = ?")
-                ->execute([$in['rate'], $in['amount'], $in['note'], $entryId, $bookingId, $arsCompanyId]);
+            $conn->prepare("UPDATE ars_booking_extension_log SET extended_from = ?, extended_to = ?, nights = ?, rate_per_night = ?, amount = ?, note = ? WHERE id = ? AND booking_id = ? AND company_id = ?")
+                ->execute([$in['from'], $in['to'], $in['nights'], $in['rate'], $in['amount'], $in['note'], $entryId, $bookingId, $arsCompanyId]);
             ars_booking_activity_log($conn, [
                 'company_id' => $arsCompanyId,
                 'booking_id' => $bookingId,
                 'booking_number' => $booking['booking_number'] ?? null,
                 'event_category' => 'financial',
                 'event_type' => 'extension_price_corrected',
-                'title' => 'Paid extension price corrected (' . ($diff > 0 ? 'extra invoice' : 'credit note') . ' AED ' . number_format(abs($diff), 2) . ')',
+                'title' => ($datesMoved ? 'Paid extension amended: dates ' . $in['from'] . ' to ' . $in['to'] . ($diff == 0 ? '' : ', ') : 'Paid extension price corrected (')
+                    . (abs($diff) < 0.005 ? ($datesMoved ? '' : 'no change') : ($diff > 0 ? 'extra invoice' : 'credit note') . ' AED ' . number_format(abs($diff), 2)) . ($datesMoved ? '' : ')'),
                 'description' => $desc,
                 'previous_value' => number_format($old, 2, '.', ''),
                 'new_value' => number_format($new, 2, '.', ''),
