@@ -2243,8 +2243,21 @@
       // Billed and (partly) paid: its invoice stays. Only the price can change, and the difference is posted.
       if (extendEditing.billed && extendEditing.received && invoiceChanged) {
         if (fields.extended_from !== extendEditing.from || fields.extended_to !== extendEditing.to) {
-          showAlert('This period is billed and paid, so its dates cannot change. Change only its price, or add a new period.', 'danger', 'extendPanelAlert');
-          return;
+          // An exception, never the usual way: the invoice stays, the dates move, the price difference is posted.
+          var why = window.prompt(
+            'This period is billed and paid. Its dates can change only as an amendment.\n\n' +
+            'Dates: ' + extendEditing.from + ' to ' + extendEditing.to + '  →  ' + fields.extended_from + ' to ' + fields.extended_to + '\n' +
+            'Price: ' + extendMoney(extendEditing.amount) + ' → ' + extendMoney(newAmount) + '\n\n' +
+            'The invoice is kept and the price difference is posted as an extra invoice or a credit note.\n\n' +
+            'Write the reason (a few words at least):'
+          );
+          if (why === null) return;
+          if (why.trim().length < 5) {
+            showAlert('Write the reason for the amendment (a few words at least).', 'danger', 'extendPanelAlert');
+            return;
+          }
+          fields.amend_dates = '1';
+          fields.reason = why.trim();
         }
         var paidDiff = Math.round((newAmount - extendEditing.amount) * 100) / 100;
         if (!window.confirm(

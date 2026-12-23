@@ -275,6 +275,8 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
                 $daysPaid = (int)floor($span * min(1.0, $firstUnpaid['paid'] / $firstUnpaid['amount']) + 0.0001);
                 if ($daysPaid >= 1) {
                     $dotDate = date('Y-m-d', strtotime($firstUnpaid['due_date'] . ' +' . ($daysPaid - 1) . ' days'));
+                    // The tooltip says the same day as the dot: the days the part payment covers, not just the start of the unpaid month.
+                    $splitNote = str_replace('Paid until ' . date('j M', strtotime($paidUntil)), 'Paid until ' . date('j M', strtotime($dotDate)), $splitNote);
                     $dotPct = $pctOf($dotDate);
                     if ($dotPct > 0 && $dotPct < 100 && date('Y-m', strtotime($dotDate)) === sprintf('%04d-%02d', $year, $month)) {
                         $paidDot = [
