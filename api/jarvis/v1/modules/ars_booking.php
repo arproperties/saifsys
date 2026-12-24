@@ -28,6 +28,9 @@
  *   historical, historical_status (confirmed|checked_in|checked_out|completed) — a past stay
  *   source        direct (default) | airbnb: the booking's Source label (the Airbnb booking code goes in internal_notes)
  *   expected_total  create only: the total on the card the person approved
+ *
+ * From Reem's WhatsApp agent (as_agent = whatsapp, see act.php) the body also carries wa_phone, and
+ * jarvis_bk_agent() below fixes the price, source and guest whatever else it says.
  */
 
 declare(strict_types=1);
@@ -106,7 +109,10 @@ function jarvis_bk_read(PDO $conn, int $cid, array $in): array
 
     $guest = null;
     $newGuest = null;
-    if (!empty($in['guest_id'])) {
+    $agent = !empty($GLOBALS['isWhatsAppAgent']); // its guest is found by number in jarvis_bk_agent()
+    if ($agent) {
+        // nothing here: no guest_id is taken from the agent
+    } elseif (!empty($in['guest_id'])) {
         $s = $conn->prepare('SELECT id, first_name, last_name, phone, email FROM ars_guests WHERE id = ? AND company_id = ?');
         $s->execute([(int)$in['guest_id'], $cid]);
         $guest = $s->fetch(PDO::FETCH_ASSOC) ?: null;
@@ -144,7 +150,7 @@ function jarvis_bk_read(PDO $conn, int $cid, array $in): array
     $discVal = max(0, (float)($discount['value'] ?? 0));
     $status = (string)($in['historical_status'] ?? 'confirmed');
 
-    return [
+    $b = [
         'unit'           => $unit,
         'check_in'       => $checkIn,
         'check_out'      => $checkOut,
@@ -165,6 +171,59 @@ function jarvis_bk_read(PDO $conn, int $cid, array $in): array
         'historical'     => !empty($in['historical']),
         'historical_status' => in_array($status, ['confirmed', 'checked_in', 'checked_out', 'completed'], true) ? $status : 'confirmed',
     ];
+    return !empty($GLOBALS['isWhatsAppAgent']) ? jarvis_bk_agent($conn, $cid, $in, $b) : $b;
+}
+
+/**
+ * Reem's WhatsApp agent books for the person writing, at the unit's own price. Whatever its body asks, here the
+ * booking is a direct one, priced by saifsys (no manual total, rate, discount or deposit, never a past stay), and the
+ * guest is the one with the sender's WhatsApp number (wa_phone, from Meta, not from the message): that guest if ARS
+ * has one, otherwise a new guest on that number.
+ */
+function jarvis_bk_agent(PDO $conn, int $cid, array $in, array $b): array
+{
+    $digits = preg_replace('/\D+/', '', (string)($in['wa_phone'] ?? ''));
+    if (strlen($digits) < 8 || strlen($digits) > 15) {
+        jarvis_bk_fail('no_wa_phone', 'The sender\'s WhatsApp number is missing.');
+    }
+    $s = $conn->prepare('SELECT id, first_name, last_name, phone, email FROM ars_guests WHERE company_id = ? AND phone LIKE ? ORDER BY id DESC');
+    $s->execute([$cid, '%' . substr($digits, -9)]);
+    $same = array_values(array_filter($s->fetchAll(PDO::FETCH_ASSOC), fn($g) => jarvis_bk_same_phone((string)$g['phone'], $digits)));
+    $b['guest'] = $same[0] ?? null;
+    if ($b['guest']) {
+        $b['new_guest'] = null;
+    } else {
+        $g = is_array($in['new_guest'] ?? null) ? $in['new_guest'] : [];
+        $b['new_guest'] = [
+            'first_name'  => jarvis_bk_text($g['first_name'] ?? '', 100),
+            'last_name'   => jarvis_bk_text($g['last_name'] ?? '', 100),
+            'phone'       => '+' . $digits,
+            'email'       => jarvis_bk_text($g['email'] ?? '', 200),
+            'nationality' => jarvis_bk_text($g['nationality'] ?? '', 100),
+        ];
+        if ($b['new_guest']['first_name'] === '' || $b['new_guest']['last_name'] === '') {
+            jarvis_bk_fail('bad_guest', 'A new guest needs a first and last name.');
+        }
+    }
+    $b['pricing_mode'] = $b['pricing_mode'] === 'monthly_package' ? 'monthly_package' : 'nightly';
+    $b['rate'] = null;
+    $b['total'] = 0;
+    $b['vat_mode'] = ars_normalize_vat_mode('exclusive');
+    $b['discount_type'] = '';
+    $b['discount_value'] = 0;
+    $b['deposit'] = 0;
+    $b['source'] = 'direct';
+    $b['historical'] = false;
+    $b['historical_status'] = 'confirmed';
+    $b['internal'] = 'Booked by Reem WhatsApp Agent';
+    return $b;
+}
+
+/** One number written two ways (+971 50…, 00971 50…, 050…) is the same number: the last 9 digits match. */
+function jarvis_bk_same_phone(string $stored, string $digits): bool
+{
+    $a = preg_replace('/\D+/', '', $stored);
+    return strlen($a) >= 8 && substr($a, -9) === substr($digits, -9);
 }
 
 /** booking_add.php's minimum stay and availability checks; historical stays skip both. */
