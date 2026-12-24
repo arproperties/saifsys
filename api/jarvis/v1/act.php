@@ -62,6 +62,23 @@ if (!is_array($in)) {
     jarvis_api_error('bad_body', 'The body must be a JSON object.', 400);
 }
 
+$action = (string)($_GET['action'] ?? '');
+$module = (string)($_GET['module'] ?? '');
+
+// Reem's WhatsApp agent acts with no saifsys user: it is a name on the change, like a booking from the guest
+// website (created_by empty). It may only make a booking, and ars_booking.php keeps it to the unit's own price
+// and to a guest on the sender's WhatsApp number. Payments and date changes come later, each with its own rule.
+$isWhatsAppAgent = ($in['as_agent'] ?? '') === 'whatsapp';
+if ($isWhatsAppAgent) {
+    if ($module !== 'ars_booking') {
+        jarvis_api_error('not_allowed', 'The WhatsApp agent may only make a booking.', 403);
+    }
+    $actorId = null;
+    $actorName = 'Reem WhatsApp Agent';
+    require __DIR__ . '/modules/' . $module . '.php';
+    exit;
+}
+
 // Who is acting: the one saifsys user with this email.
 $email = strtolower(trim((string)($in['email'] ?? '')));
 if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
@@ -88,8 +105,6 @@ if (isset($actor['status']) && in_array(strtolower((string)$actor['status']), ['
 $actorId = (int)$actor['id'];
 $actorName = (string)($actor['fullname'] ?? $actor['username'] ?? $email);
 
-$action = (string)($_GET['action'] ?? '');
-$module = (string)($_GET['module'] ?? '');
 if (!in_array($module, JARVIS_ACT_MODULES, true)) {
     jarvis_api_error('not_found', 'Unknown module.', 404);
 }
