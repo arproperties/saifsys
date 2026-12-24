@@ -26,6 +26,7 @@
  *   discount      {type: percentage|fixed, value}
  *   deposit, special_requests, internal_notes
  *   historical, historical_status (confirmed|checked_in|checked_out|completed) — a past stay
+ *   source        direct (default) | airbnb: the booking's Source label (the Airbnb booking code goes in internal_notes)
  *   expected_total  create only: the total on the card the person approved
  */
 
@@ -160,6 +161,7 @@ function jarvis_bk_read(PDO $conn, int $cid, array $in): array
         'deposit'        => max(0, (float)($in['deposit'] ?? 0)),
         'special'        => jarvis_bk_text($in['special_requests'] ?? '', 2000),
         'internal'       => jarvis_bk_text($in['internal_notes'] ?? '', 2000),
+        'source'         => (($in['source'] ?? '') === 'airbnb') ? 'airbnb' : 'direct',
         'historical'     => !empty($in['historical']),
         'historical_status' => in_array($status, ['confirmed', 'checked_in', 'checked_out', 'completed'], true) ? $status : 'confirmed',
     ];
@@ -249,6 +251,7 @@ function jarvis_bk_quote(array $b, array $pricing, array $settings, string $acto
         'deposit'          => $b['deposit'],
         'special_requests' => $b['special'] ?: null,
         'internal_notes'   => $b['internal'] ?: null,
+        'source'           => $b['source'],
         'historical'       => $b['historical'] ? $b['historical_status'] : null,
         'starts_as'        => $b['historical'] ? $b['historical_status'] : 'pending',
         'pending_expiry_hours' => $b['historical'] ? null : (int)$settings['pending_expiry_hours'],
@@ -370,6 +373,10 @@ if ($action === 'create') {
             $specialReqs ?: null, $internalNote ?: null, $userId,
         ]);
         $newBookingId = (int) $conn->lastInsertId();
+        if ($b['source'] === 'airbnb') {
+            // A label only, as the booking page's Source switch: nothing here touches the total, VAT or any document.
+            $conn->prepare('UPDATE ars_bookings SET booking_source = ? WHERE id = ? AND company_id = ?')->execute(['airbnb', $newBookingId, $cid]);
+        }
 
         try {
             AuditService::logEvent([

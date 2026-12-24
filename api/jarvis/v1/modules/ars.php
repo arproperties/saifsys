@@ -22,6 +22,8 @@
  *   ?module=ars&action=guest&q=                     a guest and their stays
  *   ?module=ars&action=unit&q=                      a unit's status and stays, or every unit
  *   ?module=ars&action=availability&from=&to=       units free for those dates
+ *   ?module=ars&action=unit_photos&q=               a unit's photo list (ids, primary first), q = unit number or building
+ *   ?module=ars&action=unit_photo_file&photo_id=    one unit photo, the image itself
  *   ?module=ars&action=housekeeping&date=&status=   cleaning jobs
  *   ?module=ars&action=maintenance&status=          repair requests on ARS units (open|all)
  *   ?module=ars&action=payments&from=&to=           money received
@@ -145,6 +147,50 @@ function jarvis_ars_units_where(int $cid, string $a = 'u'): array
                 OR NOT EXISTS (SELECT 1 FROM re_units ux WHERE ux.company_id = ? AND ux.rental_mode IN ('short_term','both') LIMIT 1)
             )";
     return [$sql, [$cid, $cid, $cid]];
+}
+
+/**
+ * What a guest needs to be quoted a month or a long stay, and to be shown the unit: the monthly
+ * package rate, the length-of-stay discounts saifsys applies by itself, and how many photos there
+ * are. Read-only, from the same tables the booking page prices from.
+ */
+function jarvis_ars_offer(PDO $conn, int $cid, array $u): array
+{
+    static $photos = null, $rules = null;
+    if ($photos === null) {
+        $photos = [];
+        try {
+            foreach ($conn->query('SELECT unit_id, COUNT(*) c FROM ars_unit_photos GROUP BY unit_id')->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $photos[(int)$r['unit_id']] = (int)$r['c'];
+            }
+        } catch (Throwable $e) {
+        }
+    }
+    if ($rules === null) {
+        $rules = [];
+        try {
+            $st = $conn->prepare("SELECT unit_id, name, min_nights, discount_percent FROM ars_pricing_rules
+                WHERE company_id = ? AND is_active = 1 AND rule_type = 'length_discount' AND min_nights IS NOT NULL AND discount_percent > 0
+                ORDER BY min_nights");
+            $st->execute([$cid]);
+            $rules = $st->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Throwable $e) {
+        }
+    }
+    $id = (int)$u['id'];
+    $monthly = jarvis_ars_has_column($conn, 're_units', 'monthly_rate') ? (float)($u['monthly_rate'] ?? 0) : 0.0;
+    $disc = [];
+    foreach ($rules as $r) {
+        if ($r['unit_id'] === null || (int)$r['unit_id'] === $id) {
+            $disc[] = ['from_nights' => (int)$r['min_nights'], 'percent' => (float)$r['discount_percent'], 'name' => $r['name']];
+        }
+    }
+    return [
+        'monthly_rate'      => $monthly > 0 ? $monthly : null,
+        'pricing_mode'      => $u['pricing_mode'] ?? null,
+        'length_discounts'  => $disc,
+        'photo_count'       => $photos[$id] ?? 0,
+    ];
 }
 
 /** When a stay really ends: the early departure when one was recorded. */
@@ -603,8 +649,8 @@ if ($action === 'unit') {
         $s->execute([$unitId, $today, $today]);
         return $s->fetch(PDO::FETCH_ASSOC) ?: null;
     };
-    $describe = function (array $u) {
-        return [
+    $describe = function (array $u) use ($conn, $cid) {
+        return jarvis_ars_offer($conn, $cid, $u) + [
             'unit_id'    => (int)$u['id'],
             'unit'       => $u['unit_number'],
             'building'   => $u['building_name'],
@@ -644,6 +690,50 @@ if ($action === 'unit') {
     ]]);
 }
 
+if ($action === 'unit_photos') {
+    // The picture list of the ARS units that match q: ids only. The image itself is unit_photo_file.
+    $q = trim((string)($_GET['q'] ?? ''));
+    if ($q === '') {
+        jarvis_api_error('bad_request', 'q (a unit number or building name) is required.', 400);
+    }
+    [$uw, $up] = jarvis_ars_units_where($cid);
+    $like = jarvis_ars_like($q);
+    $s = $conn->prepare("SELECT u.id, u.unit_number, u.listing_title, bd.name AS building_name FROM re_units u
+        LEFT JOIN re_buildings bd ON bd.id = u.building_id
+        WHERE $uw AND (u.unit_number LIKE ? OR bd.name LIKE ? OR CONCAT(bd.name, ' ', u.unit_number) LIKE ?)
+        ORDER BY bd.name, u.unit_number LIMIT 20");
+    $s->execute(array_merge($up, [$like, $like, $like]));
+    $out = [];
+    foreach ($s->fetchAll(PDO::FETCH_ASSOC) as $u) {
+        $p = $conn->prepare('SELECT id, is_primary FROM ars_unit_photos WHERE unit_id = ? ORDER BY is_primary DESC, sort_order, id LIMIT 30');
+        $p->execute([(int)$u['id']]);
+        $out[] = [
+            'unit' => $u['unit_number'], 'building' => $u['building_name'], 'title' => $u['listing_title'] ?? null,
+            'photos' => array_map(static fn($r) => ['photo_id' => (int)$r['id'], 'primary' => (bool)$r['is_primary']], $p->fetchAll(PDO::FETCH_ASSOC)),
+        ];
+    }
+    jarvis_api_send(['ok' => true, 'q' => $q, 'count' => count($out), 'units' => $out]);
+}
+
+if ($action === 'unit_photo_file') {
+    [$uw, $up] = jarvis_ars_units_where($cid);
+    $s = $conn->prepare("SELECT p.file_path FROM ars_unit_photos p JOIN re_units u ON u.id = p.unit_id WHERE p.id = ? AND $uw");
+    $s->execute(array_merge([(int)($_GET['photo_id'] ?? 0)], $up));
+    $rel = trim((string)($s->fetchColumn() ?: ''));
+    // Only a picture inside saifsys's own folder: a path in the table never reaches outside it.
+    $appRoot = realpath(dirname(__DIR__, 4));
+    $file = $rel !== '' ? realpath($appRoot . '/' . ltrim($rel, '/')) : false;
+    $mime = $file ? (@getimagesize($file)['mime'] ?? '') : '';
+    if ($file === false || strpos($file, $appRoot . DIRECTORY_SEPARATOR) !== 0 || !is_file($file) || strpos($mime, 'image/') !== 0) {
+        jarvis_api_error('not_found', 'saifsys has no such unit photo.', 404);
+    }
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . filesize($file));
+    header('Content-Disposition: inline; filename="' . rawurlencode(basename($file)) . '"');
+    readfile($file);
+    exit;
+}
+
 if ($action === 'availability') {
     // ars_check_availability()'s rule, for every ARS unit at once: a stay or a block
     // overlapping [from, to) makes a unit busy. to is the checkout day.
@@ -674,7 +764,7 @@ if ($action === 'availability') {
             'title'        => $u['listing_title'] ?? null,
             'nightly_rate' => isset($u['nightly_rate']) ? (float)$u['nightly_rate'] : null,
             'max_guests'   => isset($u['max_guests']) ? (int)$u['max_guests'] : null,
-        ];
+        ] + jarvis_ars_offer($conn, $cid, $u);
     }
     jarvis_api_send(['ok' => true, 'from' => $from, 'to' => $to, 'free_count' => count($free), 'busy_count' => $busy, 'free' => $free]);
 }
