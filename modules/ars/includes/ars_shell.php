@@ -146,6 +146,14 @@ if (!function_exists('ars_shell_nav_items')) {
                 'visible' => true,
             ];
             $items[] = [
+                'id' => 'wa-payments',
+                'label' => 'WhatsApp payments',
+                'icon' => 'receipt',
+                'href' => 'wa_payments.php',
+                'active' => $is(['wa_payments.php']),
+                'visible' => $hasCore,
+            ];
+            $items[] = [
                 'id' => 'rent-chat',
                 'label' => 'Rent chat (Ayla)',
                 'icon' => 'sparkles',
