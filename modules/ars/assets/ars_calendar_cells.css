@@ -392,6 +392,8 @@
 
 #ars-app .abnb-bar--booked { background: var(--abnb-booked); color: #ffffff; }
 #ars-app .abnb-bar--inhouse { background: var(--abnb-inhouse); color: #ffffff; }
+/* Booked or in the unit and paid in full: green all the way (the colour can be set per booking). */
+#ars-app .abnb-bar--paid { background: var(--abnb-paid-c, var(--abnb-inhouse)); color: #ffffff; }
 #ars-app .abnb-bar--due { background: var(--abnb-gloss), var(--abnb-due); color: #ffffff; }
 
 /* In-house guest who still owes: green over what is paid, ruby over months
@@ -408,8 +410,8 @@
       rgba(255, 255, 255, 0.9) calc(var(--abnb-overdue-end, 100%) - 1px) calc(var(--abnb-overdue-end, 100%) + 1px),
       transparent calc(var(--abnb-overdue-end, 100%) + 1px)),
     linear-gradient(to right,
-      var(--abnb-inhouse) 0 var(--abnb-paid-end, 0%),
-      var(--abnb-due) var(--abnb-paid-end, 0%) var(--abnb-overdue-end, 100%),
+      var(--abnb-paid-c, var(--abnb-inhouse)) 0 var(--abnb-paid-end, 0%),
+      var(--abnb-unpaid-c, var(--abnb-due)) var(--abnb-paid-end, 0%) var(--abnb-overdue-end, 100%),
       transparent var(--abnb-overdue-end, 100%)),
     var(--abnb-due-later);
   color: #ffffff;

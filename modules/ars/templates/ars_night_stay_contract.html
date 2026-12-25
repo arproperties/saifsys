@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>ARS NIGHT STAY CONTRACT</title>
+<style>
+html, body { margin: 0; padding: 0; }
+body { font-family: dejavuserif, serif; font-size: 10.5px; line-height: 1.4; color: #000; }
+.top { width: 100%; margin-bottom: 4px; font-family: dejavusans, sans-serif; font-size: 10.5px; font-weight: bold; }
+.title { text-align: center; font-family: dejavusans, sans-serif; font-size: 15px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; margin: 2px 0 6px; }
+.sec { font-size: 11.5px; font-weight: bold; text-decoration: underline; margin: 9px 0 3px; }
+.details { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 8px; font-family: dejavusans, sans-serif; }
+.details td { padding: 3px 6px; border: 1px solid #9aa5ad; font-size: 10px; vertical-align: middle; }
+.details .l { width: 38%; font-weight: bold; background: #eef3f5; }
+.details .v { width: 62%; text-align: center; }
+.fld { font-weight: bold; margin: 0 0 2px; }
+.clause { margin: 0 0 5px; text-align: justify; }
+.clause b { font-weight: bold; }
+.sub { margin: 0 0 1px 18px; text-align: justify; }
+.ack { margin: 0 0 6px; text-align: justify; }
+.sign { margin-top: 8px; }
+.sign .fld { margin-bottom: 4px; }
+.contact { margin-top: 12px; text-align: center; font-family: dejavusans, sans-serif; font-size: 10.5px; line-height: 1.5; }
+</style>
+</head>
+<body>
+
+<table class="top">
+    <tr>
+        <td>Lease ID: {{LEASE_ID}}</td>
+        <td style="text-align:right;">Date: {{DATE}}</td>
+    </tr>
+</table>
+
+<div class="title">Rental Agreement</div>
+
+<div class="sec">1. Rental Term</div>
+<table class="details">
+    <tr><td class="l">Duration</td><td class="v">{{NIGHTS}} Nights / {{MONTHS}} Month(s)</td></tr>
+    <tr><td class="l">Commencement Date (Check-in)</td><td class="v">{{START_DATE}}</td></tr>
+    <tr><td class="l">Expiry Date (Check-out)</td><td class="v">{{END_DATE}}</td></tr>
+</table>
+
+<div class="sec">2. Property and Payment Details</div>
+<table class="details">
+    <tr><td class="l">Unit No.</td><td class="v">{{UNIT_NO}}</td></tr>
+    <tr><td class="l">Total Rental Amount</td><td class="v">AED {{RENT}}</td></tr>
+    <tr><td class="l">Security Deposit</td><td class="v">AED {{DEPOSIT}}</td></tr>
+    <tr><td class="l">Parking Spot No</td><td class="v">{{PARKING_SPOT}}</td></tr>
+</table>
+
+<div class="sec">3. Terms and Conditions</div>
+<div class="clause"><b>1. Payment Obligations:</b> The Guest shall pay the full rental amount together with the applicable security deposit in advance and, in all cases, before the scheduled check-in date. The Guest shall not be entitled to occupy the premises until the required payments have been received and confirmed by Management.</div>
+<div class="clause"><b>2. Security Deposit:</b> The security deposit shall serve as security against any damage, outstanding rental amounts, unpaid charges, or other financial obligations arising during the Guest's stay.</div>
+<div class="clause"><b>3. Refund of Security Deposit:</b> The security deposit shall be refunded following check-out, subject to inspection of the premises and confirmation that:</div>
+<div class="sub">&#9702;&nbsp; No damage has been caused to the property, its furniture, fixtures, fittings, or appliances, beyond reasonable wear and tear.</div>
+<div class="sub">&#9702;&nbsp; All rental payments and other outstanding charges have been fully settled.</div>
+<div class="sub" style="margin-bottom:5px;">&#9702;&nbsp; All keys, access cards, and other property belonging to Management have been returned.</div>
+<div class="clause"><b>4. Expiry and Vacating the Premises:</b> The Guest shall vacate and hand over the premises on or before the agreed expiry date. Any request for an extension must be submitted to Management in writing before the expiry date and is subject to approval and availability. If the Guest fails to vacate on time, Management reserves the right to take legal action and claim any additional rent or damages resulting from the overstay.</div>
+<div class="clause"><b>5. Non-Payment and Termination:</b> If the Guest fails to pay the rent or any agreed charges on the due date, Management has the right to terminate this Agreement by giving notice. The Guest must vacate the premises within one (1) day of receiving the notice. Management also reserves the right to recover any outstanding payments or damages.</div>
+<div class="clause"><b>6. Use of Building Facilities:</b> During the rental period, the Guest shall be entitled to use the building's common facilities and amenities, subject to the building management's rules, regulations, operating hours, and applicable restrictions.</div>
+<div class="clause" style="margin-bottom:1px;"><b>7. Check-in and Check-out Times:</b></div>
+<div class="sub"><b>Check-in:</b> 2:00 PM (Noon).</div>
+<div class="sub"><b>Check-out:</b> 12:00 PM (Noon).</div>
+
+<div class="sec">4. Acknowledgment and Acceptance</div>
+<div class="ack">By signing below, the Guest confirms that they have read, understood, and agreed to all the terms and conditions of this Agreement and undertakes to comply with the obligations stated herein.</div>
+
+<div class="sign">
+<div class="sec" style="margin-top:0;">Signatures:</div>
+<div class="fld">Guest's Full Name: {{TENANT_NAME}}</div>
+<div class="fld">Passport / Emirates ID No.: {{TENANT_ID_NO}}</div>
+<div class="fld">Guest's Mobile Number: {{TENANT_MOBILE}}</div>
+<div class="fld" style="margin-top:16px;">Guest's Signature: ______________________________</div>
+<div class="fld">Date: ______________________________</div>
+</div>
+
+<div class="contact">
+Phone: +971525004123<br>
+Email: ars.holidayhomes@gmail.com<br>
+Address: Ayla Residence, Al Barsha South Fourth, JVC P.o.box no: 88878 Dubai
+</div>
+
+</body>
+</html>

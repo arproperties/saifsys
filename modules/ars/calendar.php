@@ -21,6 +21,7 @@ require_once __DIR__ . '/includes/ars_pricing.php';
 require_once __DIR__ . '/includes/ars_early_checkout.php';
 require_once __DIR__ . '/includes/ars_payment_plan.php';
 require_once __DIR__ . '/includes/ars_booking_balance.php';
+require_once __DIR__ . '/includes/ars_calendar_settings.php';
 require_once __DIR__ . '/includes/ars_calendar_info.php';
 require_once __DIR__ . '/includes/ars_permissions.php';
 require_once __DIR__ . '/includes/ars_unit_tags.php';
@@ -95,8 +96,9 @@ $bookingsByUnit = [];
 $stmt = $conn->prepare("
     SELECT b.id, b.unit_id, b.booking_number, b.check_in, b.check_out, b.actual_check_out, b.is_early_checkout, b.status,
            b.balance_due, b.total_amount, b.paid_amount, b.payment_status, b.booking_source, b.channel_ref, b.pricing_mode,
+           b.display_rate_type, b.display_rate, b.deposit_amount,
            {$occEndSql} AS occupancy_end,
-           g.first_name, g.last_name
+           g.first_name, g.last_name, g.phone AS guest_phone
     FROM ars_bookings b
     LEFT JOIN ars_guests g ON g.id = b.guest_id
     WHERE b.company_id = ? AND b.status NOT IN ('cancelled','expired')
@@ -117,6 +119,11 @@ $renewMap = ars_cal_renewal_map($conn, $arsCompanyId, array_column(array_filter(
     return in_array(strtolower((string)$r['status']), ['confirmed', 'checked_in', 'checked-in'], true);
 }), 'id'));
 $stayTypeLabels = ars_cal_stay_type_labels();
+$calSettings = ars_cs_get_map($conn, $arsCompanyId, array_column($calRows, 'id'));
+$unitNumberOf = [];
+foreach ($units as $uRow0) {
+    $unitNumberOf[(int)$uRow0['id']] = (string)($uRow0['unit_number'] ?? '');
+}
 $statusNotes = ars_booking_status_map($conn, $arsCompanyId, array_column($calRows, 'id'));
 $choiceNotes = ars_booking_choice_map($conn, $arsCompanyId, array_column($calRows, 'id'));
 $typeChoices = ars_booking_staytype_map($conn, $arsCompanyId, array_column($calRows, 'id'));
@@ -179,7 +186,7 @@ $statusStyle = static function (string $status): array {
  * @param list<array<string,mixed>> $bookings
  * @return list<array<string,mixed>>
  */
-$buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $daysInMonth, $renewMap, $stayTypeLabels, $todayStr, $statusNotes, $choiceNotes, $typeChoices, $contractNotes, $contractLabels, $leavingNotes, $year, $month): array {
+$buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $daysInMonth, $renewMap, $stayTypeLabels, $todayStr, $statusNotes, $choiceNotes, $typeChoices, $contractNotes, $contractLabels, $leavingNotes, $year, $month, $calSettings, $unitNumberOf): array {
     $bars = [];
     foreach ($bookings as $bk) {
         $checkIn = (string)($bk['check_in'] ?? '');
@@ -215,8 +222,17 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
         $splitStyle = '';
         $splitNote = '';
         $paidDot = null;
+        $tipPaidUntil = null;
+        $tipNext = null;
         $owesStay = (float)($bk['balance_whole'] ?? $balanceDue) > 0.009;
-        if ($owesStay && $style['class'] === 'abnb-bar--inhouse') {
+        // Overview > Calendar box: a paid-until day the office set by hand, and its own colours.
+        $setRow = $calSettings[(int)$bk['id']] ?? null;
+        $paidUntilSet = $setRow['paid_until'] ?? null;
+        $activeStay0 = in_array(strtolower((string)($bk['status'] ?? '')), ['confirmed', 'checked_in', 'checked-in'], true);
+        // A booked guest shows green for the part that is paid too (money received, or a day set by hand).
+        $splitBooked = $activeStay0 && $style['class'] !== 'abnb-bar--inhouse'
+            && ($paidUntilSet !== null || (float)($bk['paid_amount'] ?? 0) > 0.009);
+        if (($owesStay || $paidUntilSet !== null) && ($style['class'] === 'abnb-bar--inhouse' || $splitBooked)) {
             // In-house and still owing: green up to the first unpaid month,
             // solid red over months whose date has passed, striped red over
             // months still to come. Without a plan the whole balance is due
@@ -259,6 +275,16 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
                 $paidUntil = date('Y-m-d', strtotime($checkIn . ' +' . $paidNights . ' days'));
                 $splitNote = ' · Paid until ' . date('j M', strtotime($paidUntil));
             }
+            // A day the office set by hand wins over the one worked out from the money.
+            if ($paidUntilSet !== null) {
+                $paidUntil = max($checkIn, min($paidUntilSet, $occEnd));
+                $upcomingFrom = min($occEnd, max($paidUntil, $todayStr));
+                $splitNote = ' · Paid until ' . date('j M', strtotime($paidUntil));
+            }
+            $tipPaidUntil = $paidUntil;
+            if ($schedule && !empty($schedule['next_due_date'])) {
+                $tipNext = date('j M', strtotime($schedule['next_due_date'])) . ' · ' . number_format((float)$schedule['next_due_amount'], 2);
+            }
             $pctOf = static function (string $date) use ($columnOf, $lineStart, $lineEnd): float {
                 $pct = (2 * $columnOf($date) - $lineStart) / ($lineEnd - $lineStart) * 100;
                 return round(max(0.0, min(100.0, $pct)), 2);
@@ -267,7 +293,7 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
             $overduePct = max($paidPct, $pctOf($upcomingFrom));
             // Green dot: the payment that is due has been paid in part, so the money already covers some days of it.
             // That payment covers the days from its due date to the next due date; the dot sits on the last day paid.
-            if ($schedule && !empty($firstUnpaid) && $firstUnpaid['paid'] > 0.009 && $firstUnpaid['amount'] > 0.009) {
+            if ($paidUntilSet === null && $schedule && !empty($firstUnpaid) && $firstUnpaid['paid'] > 0.009 && $firstUnpaid['amount'] > 0.009) {
                 $instList = array_values($schedule['instalments']);
                 $at = array_search($firstUnpaid['seq'], array_column($instList, 'seq'));
                 $nextDue = $instList[$at + 1]['due_date'] ?? $occEnd;
@@ -277,6 +303,11 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
                     $dotDate = date('Y-m-d', strtotime($firstUnpaid['due_date'] . ' +' . ($daysPaid - 1) . ' days'));
                     // The tooltip says the same day as the dot: the days the part payment covers, not just the start of the unpaid month.
                     $splitNote = str_replace('Paid until ' . date('j M', strtotime($paidUntil)), 'Paid until ' . date('j M', strtotime($dotDate)), $splitNote);
+                    $tipPaidUntil = $dotDate;
+                    // The bar is green up to the same day the dot and the hover name, not only up to the start of the unpaid month.
+                    $paidUntil = $dotDate;
+                    $paidPct = $pctOf($paidUntil);
+                    $overduePct = max($paidPct, $pctOf($upcomingFrom));
                     $dotPct = $pctOf($dotDate);
                     if ($dotPct > 0 && $dotPct < 100 && date('Y-m', strtotime($dotDate)) === sprintf('%04d-%02d', $year, $month)) {
                         $paidDot = [
@@ -290,7 +321,21 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
             if ($paidPct < 100) {
                 $style['class'] = 'abnb-bar--split';
                 $splitStyle = ' --abnb-paid-end: ' . $paidPct . '%; --abnb-overdue-end: ' . $overduePct . '%;';
+            } elseif ($splitBooked || $style['class'] === 'abnb-bar--inhouse') {
+                $style['class'] = 'abnb-bar--paid';   // paid up to the end of the stay
             }
+        } elseif (!$owesStay && $activeStay0 && (float)($bk['paid_amount'] ?? 0) > 0.009) {
+            // Paid in full, booked or in the unit: green all the way.
+            $style['class'] = 'abnb-bar--paid';
+            $tipPaidUntil = $occEnd;
+        }
+        // This booking's own colours (Overview > Calendar). Unset = the calendar's usual green and red.
+        if (!empty($setRow['paid_color'])) {
+            $splitStyle .= ' --abnb-paid-c: ' . $setRow['paid_color'] . ';';
+        }
+        if (!empty($setRow['unpaid_color'])) {
+            $splitStyle .= ' --abnb-unpaid-c: ' . $setRow['unpaid_color'] . ';'
+                . ' --abnb-due-later: repeating-linear-gradient(135deg, rgba(255,255,255,0.16) 0 3px, transparent 3px 8px), linear-gradient(' . $setRow['unpaid_color'] . 'b3, ' . $setRow['unpaid_color'] . 'b3);';
         }
 
         if (($bk['booking_source'] ?? 'direct') === 'airbnb') {
@@ -308,18 +353,75 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
         if ($renew === null && $activeStay && strtotime($occEnd) <= strtotime($todayStr . ' +45 days') && strtotime($occEnd) >= strtotime($todayStr)) {
             $renew = ['text' => 'Not asked yet', 'tone' => 'none'];
         }
-        $tooltip = $guest . ' · ' . ($bk['booking_number'] ?? '')
-            . "\n" . date('j M', strtotime($checkIn)) . ' → ' . date('j M', strtotime($occEnd))
-            . ' · ' . $nights . ' night' . ($nights === 1 ? '' : 's')
-            . ' · ' . $stayTypeLabels[$stayType]
-            . "\n" . $style['label']
-            . ($isDue ? ' · Balance due ' . number_format($balanceDue, 2) : '')
-            . $splitNote
-            . (!empty($bk['is_early_checkout']) ? "\nEarly check-out" : '')
-            . (isset($leavingNotes[(int)$bk['id']]) && empty($bk['is_early_checkout']) ? "\nLeaving on " . date('d M Y', strtotime($leavingNotes[(int)$bk['id']])) : '')
-            . ($renew !== null ? "\nRenewal: " . $renew['text'] : '')
-            . (isset($contractNotes[(int)$bk['id']]) ? "\nContract: " . ($contractLabels[$contractNotes[(int)$bk['id']]] ?? '') : '')
-            . (isset($statusNotes[(int)$bk['id']]) ? "\nLatest status: " . $statusNotes[(int)$bk['id']] : '');
+        // The lines this booking's hover card shows (Overview > Calendar box); default list when none was chosen.
+        $hoverKeys = $setRow['hover'] ?? ars_cs_default_hover();
+        if (!$hoverKeys) {
+            $hoverKeys = ['name_no'];
+        }
+        $showHover = static function (string $k) use ($hoverKeys): bool {
+            return in_array($k, $hoverKeys, true);
+        };
+        $tipLines = [];
+        if ($showHover('name_no')) {
+            $tipLines[] = $guest . ' · ' . ($bk['booking_number'] ?? '');
+        }
+        if ($showHover('unit_dates')) {
+            $unitNo = $unitNumberOf[(int)$bk['unit_id']] ?? '';
+            $tipLines[] = ($unitNo !== '' ? 'Unit ' . $unitNo . ' · ' : '')
+                . date('j M', strtotime($checkIn)) . ' → ' . date('j M', strtotime($occEnd))
+                . ' · ' . $nights . ' night' . ($nights === 1 ? '' : 's')
+                . ' · ' . $stayTypeLabels[$stayType];
+        }
+        if ($showHover('rent') && (float)($bk['display_rate'] ?? 0) > 0) {
+            $rateNames = ['monthly' => 'Monthly rent', 'weekly' => 'Weekly rate', 'nightly' => 'Nightly rate'];
+            $tipLines[] = ($rateNames[(string)($bk['display_rate_type'] ?? '')] ?? 'Rate') . ' AED ' . number_format((float)$bk['display_rate'], 2);
+        }
+        $statusParts = [];
+        if ($showHover('status')) {
+            $statusParts[] = $style['label'];
+        }
+        if ($showHover('paid_until') && $tipPaidUntil !== null) {
+            $statusParts[] = 'Paid until ' . date('j M', strtotime($tipPaidUntil));
+        }
+        if ($showHover('balance')) {
+            if ($isDue) {
+                $statusParts[] = 'Balance due ' . number_format($balanceDue, 2);
+            } elseif ($owesStay) {
+                $statusParts[] = 'Balance ' . number_format((float)($bk['balance_whole'] ?? 0), 2) . ' (not due yet)';
+            }
+        }
+        if ($statusParts) {
+            $tipLines[] = implode(' · ', $statusParts);
+        }
+        if ($showHover('next_due') && $tipNext !== null) {
+            $tipLines[] = 'Next due ' . $tipNext;
+        }
+        if ($showHover('received') && (float)($bk['paid_amount'] ?? 0) > 0.009) {
+            $tipLines[] = 'Received AED ' . number_format((float)$bk['paid_amount'], 2);
+        }
+        if ($showHover('deposit') && (float)($bk['deposit_amount'] ?? 0) > 0.009) {
+            $tipLines[] = 'Security deposit AED ' . number_format((float)$bk['deposit_amount'], 2);
+        }
+        if ($showHover('phone') && trim((string)($bk['guest_phone'] ?? '')) !== '') {
+            $tipLines[] = 'Phone ' . trim((string)$bk['guest_phone']);
+        }
+        // Early check-out, leaving date and contract status are always shown: the team acts on them.
+        if (!empty($bk['is_early_checkout'])) {
+            $tipLines[] = 'Early check-out';
+        }
+        if (isset($leavingNotes[(int)$bk['id']]) && empty($bk['is_early_checkout'])) {
+            $tipLines[] = 'Leaving on ' . date('d M Y', strtotime($leavingNotes[(int)$bk['id']]));
+        }
+        if ($showHover('renewal') && $renew !== null) {
+            $tipLines[] = 'Renewal: ' . $renew['text'];
+        }
+        if (isset($contractNotes[(int)$bk['id']])) {
+            $tipLines[] = 'Contract: ' . ($contractLabels[$contractNotes[(int)$bk['id']]] ?? '');
+        }
+        if ($showHover('latest') && isset($statusNotes[(int)$bk['id']])) {
+            $tipLines[] = 'Latest status: ' . $statusNotes[(int)$bk['id']];
+        }
+        $tooltip = implode("\n", $tipLines);
 
         $bars[] = [
             'id' => (int)$bk['id'],

@@ -92,14 +92,15 @@ if ($action === 'download') {
 // A reservation that already has a draft opens that draft, so no second copy is made.
 if ($action === 'create_from_booking') {
     $bookingId = (int)($_GET['booking_id'] ?? 0);
+    $wantNight = ($_GET['template'] ?? '') === 'night_stay';
     try {
         arc_ensure_tables($conn);
         $vals = $bookingId ? arc_values_from_booking($conn, $arsCompanyId, $bookingId) : null;
         if (!$vals) {
             throw new RuntimeException('Reservation not found.');
         }
-        $existing = $conn->prepare("SELECT id FROM ars_rental_contracts WHERE company_id = ? AND booking_id = ? AND status = 'draft' ORDER BY id DESC LIMIT 1");
-        $existing->execute([$arsCompanyId, $bookingId]);
+        $existing = $conn->prepare("SELECT id FROM ars_rental_contracts WHERE company_id = ? AND booking_id = ? AND status = 'draft' AND COALESCE(template, 'standard') = ? ORDER BY id DESC LIMIT 1");
+        $existing->execute([$arsCompanyId, $bookingId, $wantNight ? 'night_stay' : 'standard']);
         $draftId = (int)$existing->fetchColumn();
         if ($draftId) {
             header('Location: ' . $self . '?edit=' . $draftId);
@@ -109,9 +110,10 @@ if ($action === 'create_from_booking') {
             'booking_id' => $bookingId,
             'contract_date' => date('Y-m-d'),
             'landlord_name' => ARC_LANDLORD_DEFAULT,
-            'contract_type' => 'Short-Term',
+            'contract_type' => $wantNight ? 'Night stay' : 'Short-Term',
             'terms_of_payment' => 'Single advance payment',
             'hide_lease_id' => '1',
+            'template' => $wantNight ? 'night_stay' : 'standard',
         ]));
         $newId = arc_save_contract($conn, $arsCompanyId, null, $data, $userId);
         header('Location: ' . $self . '?edit=' . $newId . '&msg=' . urlencode('Contract draft created from the reservation.'));
@@ -235,6 +237,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['save', 'confirm
     $form['contract_type'] = 'Short-Term';
     $form['terms_of_payment'] = 'Single advance payment';
     $form['hide_lease_id'] = '1';
+    $form['template'] = ($_GET['template'] ?? '') === 'night_stay' ? 'night_stay' : 'standard';
+    if ($form['template'] === 'night_stay') {
+        $form['contract_type'] = 'Night stay';
+    }
     $form['booking_id'] = null;
     $form['letterhead_id'] = null;
     // Opened from a reservation (booking_view.php): fill the tenant and stay details from it.
@@ -263,7 +269,7 @@ $input = function (string $name, string $label, string $type = 'text', string $c
 
 ars_shell_begin([
     'title' => 'ARS Rental Contract',
-    'subtitle' => 'Short-Term Lease Agreement in English and Arabic',
+    'subtitle' => 'Short-Term Lease Agreement (English and Arabic) or Night stay contract',
     'breadcrumbs' => [['label' => 'ARS', 'href' => 'index.php'], ['label' => 'Rental Contract']],
     'actions_html' => ($isOwnerAdmin ? '<a href="rental_contract_clauses.php" class="btn btn-outline-secondary btn-sm"><i class="bi bi-list-ol"></i> Edit clauses for standard template</a> ' : '')
         . '<button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#letterheadModal"><i class="bi bi-image"></i> Letterheads</button>'
@@ -298,6 +304,15 @@ ars_shell_begin([
                     <?php if ($editing): ?>
                         <input type="hidden" name="id" value="<?= (int)$editId ?>">
                     <?php endif; ?>
+
+                    <div class="mb-2">
+                        <label class="form-label small mb-1" for="arcTemplate">Contract template</label>
+                        <select name="template" id="arcTemplate" class="form-select form-select-sm arc-field">
+                            <?php foreach (ARC_TEMPLATES as $tk => $tl): ?>
+                                <option value="<?= h($tk) ?>" <?= arc_template_of($form) === $tk ? 'selected' : '' ?>><?= h($tl) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
 
                     <div class="mb-2 p-2 rounded" style="background:#f4f6fa;">
                         <label class="form-label small mb-1">Fill from booking <span class="text-muted">(optional - you can still edit every field)</span></label>
@@ -345,6 +360,7 @@ ars_shell_begin([
                         <?= $input('rent', 'Rent (AED)', 'number', 'col-6', 'step="0.01" min="0"') ?>
                         <?= $input('terms_of_payment', 'Terms of Payment', 'text', 'col-6', 'maxlength="255"') ?>
                         <?= $input('security_deposit', 'Security Deposit (AED)', 'number', 'col-6', 'step="0.01" min="0"') ?>
+                        <?= $input('parking_spot', 'Parking Spot No. (night stay contract)', 'text', 'col-6', 'maxlength="50"') ?>
 
                         <div class="col-12">
                             <label class="form-label small mb-1">Remarks <span class="text-muted">(printed at the bottom of the contract)</span></label>
@@ -384,7 +400,9 @@ ars_shell_begin([
                 <span><i class="bi bi-eye"></i> Preview</span>
                 <span class="d-flex align-items-center gap-2">
                     <small class="text-muted">Updates as you type. The PDF splits it into A4 pages.</small>
-                    <?php if ($editing): ?>
+                    <?php if ($editing && arc_template_of($editing) === 'night_stay'): ?>
+                        <span title="The night stay contract has fixed wording"><button type="button" class="btn btn-sm btn-outline-secondary" disabled><i class="bi bi-list-ol"></i> Fixed wording</button></span>
+                    <?php elseif ($editing): ?>
                         <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#clausesModal"><i class="bi bi-list-ol"></i> <?= h($clButton) ?></button>
                     <?php else: ?>
                         <span title="Save the draft first, then change its clauses"><button type="button" class="btn btn-sm btn-outline-secondary" disabled><i class="bi bi-list-ol"></i> Edit this contract clauses</button></span>
@@ -414,7 +432,7 @@ ars_shell_begin([
                         <tr class="<?= (int)$c['id'] === (int)$editId ? 'table-primary' : '' ?>">
                             <td><?= (int)$c['id'] ?></td>
                             <td><?= h($c['lease_no'] ?: '-') ?></td>
-                            <td><?= h($c['tenant_name']) ?></td>
+                            <td><?= h($c['tenant_name']) ?><?= arc_template_of($c) === 'night_stay' ? ' <span class="badge bg-info text-dark">Night stay</span>' : '' ?></td>
                             <td><?= h($c['unit_no']) ?></td>
                             <td class="text-nowrap"><?= $c['start_date'] ? h(date('d/m/Y', strtotime($c['start_date']))) : '' ?> - <?= $c['end_date'] ? h(date('d/m/Y', strtotime($c['end_date']))) : '' ?></td>
                             <td class="text-nowrap"><?= $c['rent'] !== null ? 'AED ' . number_format((float)$c['rent'], 2) : '' ?></td>
@@ -466,7 +484,9 @@ ars_shell_begin([
                 <iframe src="<?= $self ?>?action=preview&view_id=<?= (int)$viewing['id'] ?>" style="width:100%; height:100%; border:0;"></iframe>
             </div>
             <div class="modal-footer py-2">
+                <?php if (arc_template_of($viewing) !== 'night_stay'): ?>
                 <button type="button" class="btn btn-outline-primary me-auto" data-bs-toggle="modal" data-bs-target="#clausesModal"><i class="bi bi-list-ol"></i> <?= h($viewing['status'] === 'draft' ? $clButton : 'View ' . ($clTenant !== '' ? $clTenant . ' ' : 'this ') . 'contract clauses') ?></button>
+                <?php endif; ?>
                 <a href="<?= $self ?>" class="btn btn-secondary">Close</a>
                 <?php if (!empty($viewing['contract_path'])): ?>
                     <a href="?id=<?= (int)$viewing['id'] ?>&action=download" class="btn btn-success"><i class="bi bi-download"></i> Download PDF</a>

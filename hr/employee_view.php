@@ -23,6 +23,7 @@ require_once __DIR__ . '/includes/hr_upload_guard.php';
 require_once __DIR__ . '/includes/hr_required_docs.php';
 require_once __DIR__ . '/includes/hr_shift_templates.php';
 require_once __DIR__ . '/includes/hr_comp_off.php';
+require_once __DIR__ . '/includes/hr_leave_withdraw.php';
 require_once __DIR__ . '/includes/hr_adjust_attachment.php';
 
 $roles = current_user_roles($conn);
@@ -713,6 +714,44 @@ function ot_status_badge(string $st): string {
     return '<span class="badge text-bg-'.$cls.'">'.htmlspecialchars($st).'</span>';
 }
 
+
+// "Leave not taken" from profile: an approved leave that was not taken is cancelled and its days go back to the balance.
+if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['leave_not_taken']) && !$workerReadOnly) {
+    csrf_verify();
+    $id = (int)$_POST['id'];
+    $conn->beginTransaction();
+    try {
+        $req = hr_leave_withdraw($conn, $id, (int)$emp['id'], isset($_SESSION['user']['id']) ? (int)$_SESSION['user']['id'] : null);
+        $conn->commit();
+        $_SESSION['leave_msg'] = "Request #{$id} marked as not taken. " . rtrim(rtrim(number_format((float)$req['days'], 2, '.', ''), '0'), '.') . ' day(s) put back on the balance.';
+        audit_bridge_hr_ops(
+            'leave_cancelled',
+            'leave_requests',
+            $id,
+            'Leave not taken: cancelled leave request #' . $id . ' for ' . ($req['full_name'] ?? $req['employee_code'])
+                . ' — ' . ($req['type_name'] ?? 'Leave') . ' (' . $req['date_from'] . ' → ' . $req['date_to'] . ')',
+            isset($emp['company_id']) ? (int)$emp['company_id'] : null,
+            [
+                'status' => 'cancelled',
+                'reason' => 'not_taken',
+                'employee_id' => (int)$emp['id'],
+                'leave_type' => $req['type_name'] ?? null,
+                'date_from' => $req['date_from'] ?? null,
+                'date_to' => $req['date_to'] ?? null,
+                'days' => $req['days'] ?? null,
+            ],
+            'Leave #' . $id,
+            isset($_SESSION['user']['id']) ? (int)$_SESSION['user']['id'] : null
+        );
+    } catch (Throwable $ex) {
+        if ($conn->inTransaction()) {
+            $conn->rollBack();
+        }
+        $_SESSION['leave_err'] = $ex->getMessage();
+    }
+    header('Location: ' . ($isWorkerSelfService ? 'employee_view.php' : 'employee_view.php?id=' . urlencode($emp['id'])) . '#tab-leave');
+    exit;
+}
 
 // Approve/Reject from profile
 if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['leave_change_status'])) {
@@ -6060,6 +6099,13 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                   <input type="hidden" name="id" value="<?= (int)$r['id'] ?>">
                                   <input type="hidden" name="new_status" value="rejected">
                                   <button class="btn btn-sm btn-outline-danger">Reject</button>
+                                </form>
+                              <?php elseif (!$workerReadOnly && $r['status'] === 'approved'): ?>
+                                <form method="post" class="d-inline" onsubmit="return confirm('Mark this leave as not taken? It is cancelled and its days go back to the leave balance.')">
+        <?php csrf_field(); ?>
+                                  <input type="hidden" name="leave_not_taken" value="1">
+                                  <input type="hidden" name="id" value="<?= (int)$r['id'] ?>">
+                                  <button class="btn btn-sm btn-outline-secondary">Leave not taken</button>
                                 </form>
                               <?php else: ?>
                                 <span class="text-muted">—</span>

@@ -260,12 +260,23 @@ $type_id     = (int)($_GET['type_id'] ?? 0);
 $exp_from    = trim($_GET['exp_from'] ?? '');
 $exp_to      = trim($_GET['exp_to'] ?? '');
 $status      = trim($_GET['status'] ?? ''); // '', 'expired', 'soon'
+// Employees: active only unless HR picks inactive (left) or all.
+$empState    = (string)($_GET['emp_state'] ?? 'active');
+if (!in_array($empState, ['active', 'inactive', 'all'], true)) {
+    $empState = 'active';
+}
 $companies = hr_active_companies($conn);
 $selectedCompanyId = hr_selected_company_id($conn, $companies);
 
 $where = ["1=1"];
 $params = [];
 hr_add_company_where($where, $params, $selectedCompanyId, 'e.company_id');
+
+if ($empState === 'active' || $empState === 'inactive') {
+    $stateList = $empState === 'active' ? hr_employee_current_statuses() : hr_employee_left_statuses();
+    $where[] = "e.status IN (" . hr_employee_status_in_sql($stateList) . ")";
+    foreach ($stateList as $s) { $params[] = $s; }
+}
 
 if ($q !== '') {
     $where[] = "(e.full_name LIKE ? OR e.employee_code LIKE ? OR d.doc_number LIKE ? OR dt.name LIKE ?)";
@@ -315,6 +326,27 @@ $empSql .= " ORDER BY e.full_name";
 $empStmt = $conn->prepare($empSql);
 $empStmt->execute($empParams);
 $emps = $empStmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Employee filter dropdown follows the Employees filter (the Add/Edit form keeps $emps: current staff only).
+if ($empState === 'active') {
+    $filterEmps = $emps;
+} else {
+    $fWhere = [];
+    $fParams = [];
+    if ($empState === 'inactive') {
+        $fWhere[] = "e.status IN (" . hr_employee_status_in_sql(hr_employee_left_statuses()) . ")";
+        $fParams = hr_employee_left_statuses();
+    }
+    if ($selectedCompanyId > 0) {
+        $fWhere[] = "e.company_id = ?";
+        $fParams[] = $selectedCompanyId;
+    }
+    $fStmt = $conn->prepare("SELECT e.id, e.employee_code, e.full_name, c.name AS company_name
+                             FROM employees e LEFT JOIN companies c ON c.id = e.company_id"
+        . ($fWhere ? " WHERE " . implode(' AND ', $fWhere) : '') . " ORDER BY e.full_name");
+    $fStmt->execute($fParams);
+    $filterEmps = $fStmt->fetchAll(PDO::FETCH_ASSOC);
+}
 
 // If editing
 $editDoc = null;
@@ -427,7 +459,7 @@ echo hr_ui_page_header(
           <label class="form-label">Employee</label>
           <select name="employee_id" class="form-select">
             <option value="">All</option>
-            <?php foreach ($emps as $e): ?>
+            <?php foreach ($filterEmps as $e): ?>
               <option value="<?= (int)$e['id'] ?>" <?= $employee_id === (int)$e['id'] ? 'selected' : '' ?>>
                 <?= h($e['full_name']) ?> (<?= h($e['employee_code']) ?>)<?= !empty($e['company_name']) ? ' — ' . h($e['company_name']) : '' ?>
               </option>
@@ -450,6 +482,14 @@ echo hr_ui_page_header(
         <div class="col-md-2">
           <label class="form-label">Expiry to</label>
           <input type="date" name="exp_to" class="form-control" value="<?= h($exp_to) ?>">
+        </div>
+        <div class="col-md-2">
+          <label class="form-label">Employees</label>
+          <select name="emp_state" class="form-select">
+            <option value="active" <?= $empState === 'active' ? 'selected' : '' ?>>Active</option>
+            <option value="inactive" <?= $empState === 'inactive' ? 'selected' : '' ?>>Inactive</option>
+            <option value="all" <?= $empState === 'all' ? 'selected' : '' ?>>All</option>
+          </select>
         </div>
         <div class="col-md-2">
           <label class="form-label">Status</label>

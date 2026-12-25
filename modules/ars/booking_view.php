@@ -11,6 +11,7 @@ require_once __DIR__ . '/includes/ars_financial_lock.php';
 require_once __DIR__ . '/includes/ars_activity.php';
 require_once __DIR__ . '/includes/ars_early_checkout.php';
 require_once __DIR__ . '/includes/ars_payment_plan.php';
+require_once __DIR__ . '/includes/ars_calendar_settings.php';
 require_once __DIR__ . '/includes/ars_booking_balance.php';
 require_once __DIR__ . '/includes/ars_permissions.php';
 require_once __DIR__ . '/includes/ars_booking_status.php';
@@ -1254,6 +1255,113 @@ echo $arsWsLifecycleHtml;
         ?>
     </div>
 </div>
+        <?php
+        // Calendar box: the day the bar is green up to, the two colours, and the hover lines. Display only.
+        $csSet = ars_cs_get_map($conn, $arsCompanyId, [(int)$booking['id']])[(int)$booking['id']] ?? null;
+        $csCan = ars_user_has_core($conn);
+        $csOccEnd = (string)($booking['actual_check_out'] ?: $booking['check_out']);
+        $csAuto = ars_cs_auto_paid_until((string)$booking['check_in'], $csOccEnd, $planSchedule ?? null, (float)$stayTotal, (float)$balanceDue);
+        $csHover = $csSet['hover'] ?? ars_cs_default_hover();
+        ?>
+        <div class="ars-card mb-4" id="calendar-settings-card">
+            <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span><i class="bi bi-calendar3 me-2"></i>Calendar <small class="text-muted fw-normal ms-2">How this booking shows on the ARS calendar</small></span>
+                <button type="button" class="btn btn-sm btn-ars-outline" id="csToggle" data-bs-toggle="collapse" data-bs-target="#calendarSettingsBody" aria-expanded="false" aria-controls="calendarSettingsBody" title="Open the calendar settings" aria-label="Open or close the calendar settings"><i class="bi bi-plus-lg"></i></button>
+            </div>
+            <div class="collapse" id="calendarSettingsBody">
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-12 col-md-4">
+                        <label class="form-label fw-semibold small" for="csPaidUntil">Paid until</label>
+                        <input type="date" id="csPaidUntil" class="form-control form-control-sm" value="<?= h($csSet['paid_until'] ?? $csAuto) ?>" data-auto="<?= h($csAuto) ?>" data-saved="<?= h($csSet['paid_until'] ?? '') ?>"<?= $csCan ? '' : ' disabled' ?>>
+                        <div class="form-text"><?= !empty($csSet['paid_until']) ? 'Set by the office. The money says ' . h(date('d M Y', strtotime($csAuto))) . '.' : 'Worked out from the money received.' ?> The bar is green up to this day.</div>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label fw-semibold small" for="csPaidColor">Paid colour</label>
+                        <input type="color" id="csPaidColor" class="form-control form-control-color" value="<?= h($csSet['paid_color'] ?? '#059669') ?>" data-saved="<?= h($csSet['paid_color'] ?? '') ?>"<?= $csCan ? '' : ' disabled' ?>>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label fw-semibold small" for="csUnpaidColor">Unpaid colour</label>
+                        <input type="color" id="csUnpaidColor" class="form-control form-control-color" value="<?= h($csSet['unpaid_color'] ?? '#b42344') ?>" data-saved="<?= h($csSet['unpaid_color'] ?? '') ?>"<?= $csCan ? '' : ' disabled' ?>>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label fw-semibold small" for="csReason">Reason <span class="text-muted fw-normal">(needed when the date changes)</span></label>
+                        <input type="text" id="csReason" class="form-control form-control-sm" maxlength="255"<?= $csCan ? '' : ' disabled' ?>>
+                    </div>
+                    <div class="col-12">
+                        <strong class="d-block small mb-1">Hover card shows</strong>
+                        <div class="row g-1">
+                            <?php foreach (ars_cs_hover_fields() as $hk => $hl): ?>
+                            <div class="col-12 col-sm-6 col-lg-4">
+                                <label class="form-check small mb-0">
+                                    <input type="checkbox" class="form-check-input cs-hover" value="<?= h($hk) ?>"<?= in_array($hk, $csHover, true) ? ' checked' : '' ?><?= $csCan ? '' : ' disabled' ?>>
+                                    <span class="form-check-label"><?= h($hl) ?></span>
+                                </label>
+                            </div>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+                </div>
+                <?php if ($csCan): ?>
+                <div class="d-flex justify-content-between align-items-center mt-3 flex-wrap gap-2">
+                    <small class="text-muted" id="csMsg" aria-live="polite"></small>
+                    <span class="d-flex gap-2">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="csReset">Reset to default</button>
+                        <button type="button" class="btn btn-ars btn-sm" id="csSave"><i class="bi bi-check2 me-1"></i>Save</button>
+                    </span>
+                </div>
+                <script>
+                (function () {
+                    var bid = <?= (int)$booking['id'] ?>;
+                    var $ = function (id) { return document.getElementById(id); };
+                    var touched = {};
+                    ['csPaidColor', 'csUnpaidColor'].forEach(function (id) { $(id).addEventListener('input', function () { touched[id] = true; }); });
+                    function send(reset) {
+                        var meta = document.querySelector('meta[name="csrf-token"]');
+                        var fd = new FormData();
+                        fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+                        fd.append('action', 'save_calendar_settings');
+                        fd.append('booking_id', bid);
+                        if (reset) {
+                            fd.append('reset', '1');
+                        } else {
+                            var pu = $('csPaidUntil');
+                            // Left on the worked-out day and never set by hand: stays automatic.
+                            fd.append('paid_until', (pu.value === pu.getAttribute('data-auto') && !pu.getAttribute('data-saved')) ? '' : pu.value);
+                            fd.append('paid_color', touched.csPaidColor ? $('csPaidColor').value : $('csPaidColor').getAttribute('data-saved'));
+                            fd.append('unpaid_color', touched.csUnpaidColor ? $('csUnpaidColor').value : $('csUnpaidColor').getAttribute('data-saved'));
+                            fd.append('hover_set', '1');
+                            fd.append('hover', Array.prototype.map.call(document.querySelectorAll('.cs-hover:checked'), function (c) { return c.value; }).join(','));
+                        }
+                        fd.append('reason', $('csReason').value);
+                        $('csMsg').textContent = 'Saving...';
+                        fetch('ajax_booking_actions.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+                            .then(function (r) { return r.json(); })
+                            .then(function (d) {
+                                if (d.success) { window.location.reload(); return; }
+                                $('csMsg').textContent = d.error || 'Could not save.';
+                            })
+                            .catch(function () { $('csMsg').textContent = 'Could not save.'; });
+                    }
+                    $('csSave').addEventListener('click', function () { send(false); });
+                    $('csReset').addEventListener('click', function () {
+                        if (confirm('Put this booking back to the default calendar look?')) { send(true); }
+                    });
+                })();
+                </script>
+                <?php endif; ?>
+            </div>
+            </div>
+        </div>
+        <script>
+        (function () {
+            var body = document.getElementById('calendarSettingsBody'), icon = document.querySelector('#csToggle i');
+            if (!body || !icon) return;
+            body.addEventListener('show.bs.collapse', function () { icon.className = 'bi bi-dash-lg'; });
+            body.addEventListener('hide.bs.collapse', function () { icon.className = 'bi bi-plus-lg'; });
+        })();
+        </script>
+
         </div>
         </section>
 
