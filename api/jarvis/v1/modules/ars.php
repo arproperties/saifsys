@@ -759,6 +759,7 @@ if ($action === 'availability') {
             continue;
         }
         $free[] = [
+            'unit_id'      => (int)$u['id'], // what a booking quote needs
             'unit'         => $u['unit_number'],
             'building'     => $u['building_name'],
             'title'        => $u['listing_title'] ?? null,

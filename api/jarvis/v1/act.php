@@ -19,6 +19,8 @@
  *   POST ?module=ars_renewal&action=quote|extend|moving_out|overstay -> an ARS stay renewed or ended from Reem
  *   POST ?module=ars_payment&action=quote|record -> a payment received on an ARS booking, recorded from Reem
  *   POST ?module=ars_block&action=quote|create -> an ARS unit's dates blocked (maintenance, owner use, Airbnb block, hold)
+ *   POST ?module=ars_wa&action=my_bookings|submit_payment -> Reem's WhatsApp agent only (as_agent = whatsapp): a guest's own
+ *        bookings, and a payment filed to wait for an admin's check (ARS → WhatsApp payments)
  */
 
 declare(strict_types=1);
@@ -66,12 +68,13 @@ $action = (string)($_GET['action'] ?? '');
 $module = (string)($_GET['module'] ?? '');
 
 // Reem's WhatsApp agent acts with no saifsys user: it is a name on the change, like a booking from the guest
-// website (created_by empty). It may only make a booking, and ars_booking.php keeps it to the unit's own price
-// and to a guest on the sender's WhatsApp number. Payments and date changes come later, each with its own rule.
+// website (created_by empty). It may make a booking (ars_booking.php keeps it to the unit's own price and to a
+// guest on the sender's WhatsApp number) and reach that guest's own bookings in ars_wa.php: see them, and file a
+// payment that waits for an admin's check. ars_wa is open to the agent only, never through the email path.
 $isWhatsAppAgent = ($in['as_agent'] ?? '') === 'whatsapp';
 if ($isWhatsAppAgent) {
-    if ($module !== 'ars_booking') {
-        jarvis_api_error('not_allowed', 'The WhatsApp agent may only make a booking.', 403);
+    if (!in_array($module, ['ars_booking', 'ars_wa'], true)) {
+        jarvis_api_error('not_allowed', 'The WhatsApp agent may not do that.', 403);
     }
     $actorId = null;
     $actorName = 'Reem WhatsApp Agent';
