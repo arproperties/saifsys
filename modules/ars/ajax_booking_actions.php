@@ -1572,6 +1572,68 @@ try {
             echo json_encode(['success' => true]);
             break;
 
+        case 'save_calendar_settings': {
+            // Overview > Calendar box. Display only: nothing here touches an invoice, a payment or the ledger.
+            require_once __DIR__ . '/includes/ars_calendar_settings.php';
+            $before = ars_cs_get_map($conn, $arsCompanyId, [$bookingId])[$bookingId] ?? null;
+            $reset = !empty($_POST['reset']);
+            $newPaidUntil = null;
+            $newPaid = null;
+            $newUnpaid = null;
+            $newHover = null;
+            if (!$reset) {
+                $pu = trim((string)($_POST['paid_until'] ?? ''));
+                if ($pu !== '') {
+                    $d = DateTime::createFromFormat('Y-m-d', $pu);
+                    if (!$d || $d->format('Y-m-d') !== $pu) {
+                        echo json_encode(['success' => false, 'error' => 'Choose a valid paid-until date.']);
+                        break;
+                    }
+                    $newPaidUntil = $pu;
+                }
+                $newPaid = ars_cs_hex($_POST['paid_color'] ?? '');
+                $newUnpaid = ars_cs_hex($_POST['unpaid_color'] ?? '');
+                if (isset($_POST['hover_set'])) {
+                    $newHover = array_values(array_filter(explode(',', (string)($_POST['hover'] ?? ''))));
+                }
+            }
+            $oldPaidUntil = $before['paid_until'] ?? null;
+            $reason = trim((string)($_POST['reason'] ?? ''));
+            if ($newPaidUntil !== $oldPaidUntil && $reason === '') {
+                echo json_encode(['success' => false, 'error' => 'Enter a reason for changing the paid-until date.']);
+                break;
+            }
+            ars_cs_save($conn, $arsCompanyId, $bookingId, (int)$userId, [
+                'paid_until' => $newPaidUntil, 'paid_color' => $newPaid, 'unpaid_color' => $newUnpaid, 'hover' => $newHover,
+            ]);
+            $after = ars_cs_get_map($conn, $arsCompanyId, [$bookingId])[$bookingId] ?? null;
+            $fmt = static function (?array $s): string {
+                if (!$s) {
+                    return 'automatic';
+                }
+                return 'paid until ' . ($s['paid_until'] ?? 'automatic')
+                    . ', colours ' . ($s['paid_color'] ?? 'default') . ' / ' . ($s['unpaid_color'] ?? 'default')
+                    . ', hover ' . ($s['hover'] === null ? 'default' : count($s['hover']) . ' lines');
+            };
+            if ($fmt($before) !== $fmt($after)) {
+                ars_booking_activity_log($conn, [
+                    'company_id' => $arsCompanyId,
+                    'booking_id' => $bookingId,
+                    'booking_number' => $booking['booking_number'] ?? null,
+                    'event_category' => 'operational',
+                    'event_type' => 'calendar_settings_changed',
+                    'title' => 'Calendar settings changed',
+                    'description' => $reason !== '' ? $reason : null,
+                    'previous_value' => $fmt($before),
+                    'new_value' => $fmt($after),
+                    'source' => 'user',
+                    'created_by' => $userId,
+                ]);
+            }
+            echo json_encode(['success' => true]);
+            break;
+        }
+
         case 'set_booking_source': {
             // A label only: nothing here touches the total, VAT or any posted document.
             $newSource = ($_POST['booking_source'] ?? '') === 'airbnb' ? 'airbnb' : 'direct';
