@@ -12,6 +12,7 @@ require_once dirname(__DIR__, 2) . '/realestate/includes/bed_space_contract_help
 require_once __DIR__ . '/ars_contract_clauses.php';
 
 const ARC_TEMPLATE_FILE = __DIR__ . '/../templates/ars_rental_contract.html';
+const ARC_NIGHT_TEMPLATE_FILE = __DIR__ . '/../templates/ars_night_stay_contract.html';
 const ARC_LETTERHEAD_IMAGE = 'modules/ars/assets/ars_rental_letterhead.png';
 const ARC_LANDLORD_DEFAULT = 'Ain Al Reem Real Estate L.L.C.';
 
@@ -36,6 +37,14 @@ const ARC_FIELDS = [
     'terms_of_payment' => 'Terms of Payment',
     'security_deposit' => 'Security Deposit (AED)',
     'remarks' => 'Remarks',
+    'template' => 'Template',
+    'parking_spot' => 'Parking Spot No.',
+];
+
+/** The contract templates a contract can be made from (key => name). The first is the default. */
+const ARC_TEMPLATES = [
+    'standard' => 'Short-Term Lease Agreement (English | Arabic)',
+    'night_stay' => 'Night stay contract (English)',
 ];
 
 if (!function_exists('arc_ensure_tables')) {
@@ -100,6 +109,14 @@ if (!function_exists('arc_ensure_tables')) {
         if (!$hasRemarks) {
             $conn->exec("ALTER TABLE `ars_rental_contracts` ADD COLUMN `remarks` TEXT DEFAULT NULL AFTER `security_deposit`");
         }
+        $hasTemplate = $conn->query("SHOW COLUMNS FROM `ars_rental_contracts` LIKE 'template'")->fetch(PDO::FETCH_ASSOC);
+        if (!$hasTemplate) {
+            $conn->exec("ALTER TABLE `ars_rental_contracts` ADD COLUMN `template` VARCHAR(30) DEFAULT NULL AFTER `remarks`");
+        }
+        $hasParking = $conn->query("SHOW COLUMNS FROM `ars_rental_contracts` LIKE 'parking_spot'")->fetch(PDO::FETCH_ASSOC);
+        if (!$hasParking) {
+            $conn->exec("ALTER TABLE `ars_rental_contracts` ADD COLUMN `parking_spot` VARCHAR(50) DEFAULT NULL AFTER `template`");
+        }
         $done = true;
         acl_ensure_tables($conn); // the clauses (ars_contract_clauses.php)
     }
@@ -111,6 +128,10 @@ if (!function_exists('arc_ensure_tables')) {
     function arc_contract_html(PDO $conn, int $companyId, array $data, ?array $clausesOf, bool $mark): string
     {
         arc_ensure_tables($conn);
+        if (arc_template_of($data) === 'night_stay') {
+            // The night stay contract has its own fixed wording: no editable clauses.
+            return arc_fill(arc_template_html('night_stay'), $data);
+        }
         $html = acl_template_with_clauses(arc_template_html(), acl_contract_clauses($conn, $companyId, $clausesOf),
             acl_standard_by_key($conn, $companyId), $mark);
         return arc_fill($html, $data);
@@ -166,11 +187,19 @@ if (!function_exists('arc_ensure_tables')) {
             : '';
     }
 
-    function arc_template_html(): string
+    /** 'standard' or 'night_stay': the template a contract (or typed form) uses. */
+    function arc_template_of(array $data): string
     {
-        $html = @file_get_contents(ARC_TEMPLATE_FILE);
+        $t = (string)($data['template'] ?? '');
+        return isset(ARC_TEMPLATES[$t]) ? $t : 'standard';
+    }
+
+    function arc_template_html(string $template = 'standard'): string
+    {
+        $file = $template === 'night_stay' ? ARC_NIGHT_TEMPLATE_FILE : ARC_TEMPLATE_FILE;
+        $html = @file_get_contents($file);
         if ($html === false || $html === '') {
-            throw new RuntimeException('The contract template file is missing (modules/ars/templates/ars_rental_contract.html).');
+            throw new RuntimeException('The contract template file is missing (' . basename($file) . ').');
         }
         return $html;
     }
@@ -263,6 +292,7 @@ if (!function_exists('arc_ensure_tables')) {
             }
             $out[$key] = $val;
         }
+        $out['template'] = arc_template_of($src);
         $out['booking_id'] = (int)($src['booking_id'] ?? 0) ?: null;
         $out['letterhead_id'] = (int)($src['letterhead_id'] ?? 0) ?: null;
         return $out;
@@ -318,8 +348,11 @@ if (!function_exists('arc_ensure_tables')) {
         }
         $letterhead = arc_letterhead($conn, $companyId, (int)$c['letterhead_id'] ?: null);
         // The contract keeps the clauses it is confirmed with, whatever the standard wording becomes later.
-        acl_freeze($conn, $companyId, $c);
-        $c = arc_contract($conn, $companyId, $id);
+        // (The night stay contract has fixed wording, so there is nothing to keep.)
+        if (arc_template_of($c) !== 'night_stay') {
+            acl_freeze($conn, $companyId, $c);
+            $c = arc_contract($conn, $companyId, $id);
+        }
         $pdfPath = arc_generate_pdf(arc_contract_html($conn, $companyId, $c, $c, false), $letterhead, $id);
         $conn->prepare("
             UPDATE ars_rental_contracts
@@ -342,7 +375,9 @@ if (!function_exists('arc_ensure_tables')) {
         $data['contract_date'] = date('Y-m-d');
         $newId = arc_save_contract($conn, $companyId, null, $data, $userId);
         // Its clauses as they are in that contract (its own copy), so the wording carries over exactly.
-        acl_save_own($conn, $newId, acl_contract_clauses($conn, $companyId, $c));
+        if (arc_template_of($c) !== 'night_stay') {
+            acl_save_own($conn, $newId, acl_contract_clauses($conn, $companyId, $c));
+        }
         acl_log($conn, $newId, null, 'Copied from contract #' . $id, 'copied', $userId);
         return $newId;
     }
@@ -503,7 +538,21 @@ if (!function_exists('arc_ensure_tables')) {
             '{{TERMS_OF_PAYMENT}}' => $text('terms_of_payment'),
             '{{DEPOSIT}}' => $money('security_deposit'),
             '{{DEPOSIT_WORDS_EN}}' => $words('security_deposit', 'en'),
+            '{{PARKING_SPOT}}' => $text('parking_spot'),
+            '{{TENANT_ID_NO}}' => $val('tenant_eid') !== '' ? $e($val('tenant_eid')) : $text('tenant_passport'),
         ];
+        // Night stay contract: the duration from the two dates. Months only when the stay is whole months.
+        $nights = '';
+        $months = '';
+        if (!empty($data['start_date']) && !empty($data['end_date'])) {
+            $n = (int)round((strtotime($data['end_date']) - strtotime($data['start_date'])) / 86400);
+            if ($n > 0) {
+                $nights = (string)$n;
+                $months = ($n >= 30 && $n % 30 === 0) ? (string)($n / 30) : '';
+            }
+        }
+        $replacements['{{NIGHTS}}'] = $nights !== '' ? $nights : '_______';
+        $replacements['{{MONTHS}}'] = $months !== '' ? $months : '_______';
         // Remarks: the typed text on the ruled lines at the bottom; none typed = the four empty lines to write on.
         if ($val('remarks') !== '') {
             $remarksBlock = '<div style="border-bottom:1px solid #000; padding:2px 0 6px; font-size:11px; line-height:1.5;">'
