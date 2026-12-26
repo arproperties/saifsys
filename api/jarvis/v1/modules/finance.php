@@ -22,6 +22,7 @@
  *   ?module=finance&action=vouchers&company=N&from=…[&to=…]   finance module vouchers (fin_vouchers) with lines,
  *        where each came from (link) and the operational bill/payment it repeats, if any
  *   ?module=finance&action=bank_accounts&company=N
+ *   ?module=finance&action=suppliers&company=N        construction suppliers (co_suppliers), subcontractor flag
  *   ?module=finance&action=file&ref=<kind>:<id>[&company=N]
  *        streams one attachment's bytes (not JSON). Kinds: cheque_photo (cheque id),
  *        vendor_bill (attachment id), vendor_bill_doc (bill id), expense (attachment id),
@@ -878,6 +879,44 @@ if ($action === 'vouchers') {
         ];
     }
     jarvis_api_send(['ok' => true, 'total' => count($ids), 'offset' => $offset, 'limit' => $limit, 'ids' => $ids, 'vouchers' => $out]);
+}
+
+// Construction module suppliers (co_suppliers), active or not, oldest first. A supplier that is also a
+// subcontractor (co_contractors.supplier_id) says so in `subcontractor`.
+if ($action === 'suppliers') {
+    [$company, , $offset, $limit] = fin_api_params(false);
+    if (!fin_api_has_table($conn, 'co_suppliers')) {
+        jarvis_api_send(['ok' => true, 'total' => 0, 'offset' => $offset, 'limit' => $limit, 'ids' => [], 'suppliers' => []]);
+    }
+    $ids = fin_api_ids($conn, "SELECT id FROM co_suppliers WHERE company_id = ? ORDER BY id", [$company]);
+    $st = $conn->prepare("SELECT * FROM co_suppliers WHERE company_id = ? ORDER BY id LIMIT $limit OFFSET $offset");
+    $st->execute([$company]);
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+    $subs = [];
+    if ($rows && fin_api_has_table($conn, 'co_contractors')) {
+        $sid = array_map(static fn($r) => (int)$r['id'], $rows);
+        $st = $conn->prepare("SELECT id, supplier_id, contractor_name FROM co_contractors WHERE company_id = ? AND supplier_id IN (" . fin_api_in($sid) . ")");
+        $st->execute([$company]);
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $c) {
+            $subs[(int)$c['supplier_id']] = ['id' => (int)$c['id'], 'name' => fin_api_str($c['contractor_name'])];
+        }
+    }
+    $out = array_map(static fn($r) => [
+        'id' => (int)$r['id'],
+        'name' => trim((string)$r['supplier_name']),
+        'contact_person' => fin_api_str($r['contact_person']),
+        'email' => fin_api_str($r['email']),
+        'phone' => fin_api_str($r['phone']),
+        'address' => fin_api_str($r['address']),
+        'vat_number' => fin_api_str($r['vat_number'] ?? null),
+        'tax_number' => fin_api_str($r['tax_number']),
+        'bank_name' => fin_api_str($r['bank_name']),
+        'account_number' => fin_api_str($r['account_number']),
+        'iban' => fin_api_str($r['iban']),
+        'is_active' => (int)$r['is_active'],
+        'subcontractor' => $subs[(int)$r['id']] ?? null,
+    ], $rows);
+    jarvis_api_send(['ok' => true, 'total' => count($ids), 'offset' => $offset, 'limit' => $limit, 'ids' => $ids, 'suppliers' => $out]);
 }
 
 if ($action === 'file') {

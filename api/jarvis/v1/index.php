@@ -18,7 +18,7 @@
  *
  * Ledgerly (the books of record) has its own key, LEDGERLY_API_KEY, sent as
  * `X-Ledgerly-Key`. It opens only `module=finance` and `action=health`, and only
- * for company=2 (Ain Al Reem).
+ * for the companies in LEDGERLY_COMPANIES below.
  *
  * `?action=checkouts` with no module still means ARS, so a Jarvis that has not been
  * updated yet keeps working.
@@ -80,11 +80,12 @@ if ($module === '' && $action === 'checkouts') {
 if ($isLedgerly && $module !== 'finance') {
     jarvis_api_error('forbidden', 'The Ledgerly key may read module=finance only.', 403);
 }
-// Ledgerly keeps Ain Al Reem's books only: its key reads company=2 and nothing else,
+// The companies whose books Ledgerly keeps: its key reads these and nothing else,
 // so a leaked key cannot open the other companies (file downloads included).
-const LEDGERLY_COMPANIES = [2];
+// 2 = Ain Al Reem, 3 = Madar Alwadi Building Contracting. Add a company here when Ledgerly takes on its books.
+const LEDGERLY_COMPANIES = [2, 3];
 if ($isLedgerly && !in_array((int)($_GET['company'] ?? 0), LEDGERLY_COMPANIES, true)) {
-    jarvis_api_error('forbidden', 'The Ledgerly key may read company=2 (Ain Al Reem) only.', 403);
+    jarvis_api_error('forbidden', 'The Ledgerly key may read only companies ' . implode(', ', LEDGERLY_COMPANIES) . '.', 403);
 }
 if (!in_array($module, JARVIS_MODULES, true)) {
     jarvis_api_error('not_found', 'Unknown module. Try module=ars.', 404);
