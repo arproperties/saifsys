@@ -10,6 +10,10 @@
  *                    (ARS → WhatsApp payments). Nothing is recorded in the books here.
  *                    Body: booking_number, amount, payment_method (bank_transfer | cash | card | online | cheque),
  *                    reference_number, note, request_id (the same id never files twice), receipt {file_name, data_base64}.
+ *   change_dates     move their booking (only while check-in is more than 24 h away). Body: booking_number,
+ *                    check_in, check_out (YYYY-MM-DD), step = check (says what would happen, changes nothing) | apply,
+ *                    note, request_id. Same nights on an unpaid booking: moved at once, same price. Anything else:
+ *                    a request for the office (ARS → WhatsApp payments → Date changes); nothing moves until then.
  */
 
 declare(strict_types=1);
@@ -20,6 +24,7 @@ if (!defined('JARVIS_ACT')) {
 }
 
 require_once dirname(__DIR__, 4) . '/modules/ars/includes/ars_wa_payments.php';
+require_once dirname(__DIR__, 4) . '/modules/ars/includes/ars_wa_dates.php';
 
 $cid = (int)($conn->query("SELECT id FROM companies WHERE code = 'ARS' AND is_active = 1 LIMIT 1")->fetchColumn() ?: 0);
 if ($cid === 0) {
@@ -30,6 +35,7 @@ if (strlen($digits) < 8 || strlen($digits) > 15) {
     jarvis_api_error('no_wa_phone', 'The sender\'s WhatsApp number is missing.', 400);
 }
 ars_wa_payments_ensure($conn);
+ars_wa_dates_ensure($conn);
 
 if ($action === 'my_bookings') {
     $out = [];
@@ -44,7 +50,11 @@ if ($action === 'my_bookings') {
     }
     $w = $conn->prepare("SELECT booking_number, amount, payment_method, created_at FROM ars_wa_payments WHERE company_id = ? AND wa_phone = ? AND status = 'waiting' ORDER BY id");
     $w->execute([$cid, $digits]);
-    jarvis_api_send(['ok' => true, 'bookings' => $out, 'payments_waiting_for_check' => $w->fetchAll(PDO::FETCH_ASSOC)]);
+    $d = $conn->prepare("SELECT booking_number, new_check_in, new_check_out, new_nights, status, refuse_reason, created_at FROM ars_wa_date_requests
+        WHERE company_id = ? AND wa_phone = ? AND (status = 'waiting' OR decided_at > NOW() - INTERVAL 30 DAY) ORDER BY id DESC LIMIT 10");
+    $d->execute([$cid, $digits]);
+    jarvis_api_send(['ok' => true, 'bookings' => $out, 'payments_waiting_for_check' => $w->fetchAll(PDO::FETCH_ASSOC),
+        'date_change_requests' => $d->fetchAll(PDO::FETCH_ASSOC)]);
 }
 
 if ($action === 'submit_payment') {
@@ -116,4 +126,36 @@ if ($action === 'submit_payment') {
         'note' => 'Waiting for an admin to check it. The balance does not change until then.']]);
 }
 
-jarvis_api_error('not_found', 'Unknown action. Try my_bookings or submit_payment.', 404);
+if ($action === 'change_dates') {
+    $number = trim((string)($in['booking_number'] ?? ''));
+    $mine = array_values(array_filter(ars_wa_bookings_for_phone($conn, $cid, $digits), fn($b) => $b['booking_number'] === $number));
+    if (!$mine) {
+        jarvis_api_error('not_your_booking', 'There is no booking ' . ($number ?: '(none given)') . ' on this WhatsApp number.', 404);
+    }
+    $b = $mine[0];
+    $checkIn = trim((string)($in['check_in'] ?? ''));
+    $checkOut = trim((string)($in['check_out'] ?? ''));
+    $requestId = preg_replace('/[^A-Za-z0-9:._-]/', '', mb_substr((string)($in['request_id'] ?? ''), 0, 80)) ?: null;
+    try {
+        $check = ars_wa_dates_check($conn, $b, $checkIn, $checkOut);
+        $current = ['check_in' => substr((string)$b['check_in'], 0, 10), 'check_out' => substr((string)$b['check_out'], 0, 10), 'nights' => (int)$b['nights']];
+        if (($in['step'] ?? 'check') !== 'apply') {
+            jarvis_api_send(['ok' => true, 'would' => $check['mode'] === 'now'
+                ? ['what' => 'change_now', 'current' => $current, 'new' => $check, 'price' => 'stays AED ' . number_format((float)$b['total_amount'], 2)]
+                : ['what' => 'send_request_to_office', 'current' => $current, 'new' => $check,
+                    'why' => $check['why'] === 'nights_change' ? 'The number of nights changes, so the office decides the price.' : 'The booking is already paid or invoiced, so the office makes the change.'],
+                'note' => 'Nothing changed yet. Ask the guest to confirm, then call again with step apply.']);
+        }
+        $done = $check['mode'] === 'now'
+            ? ars_wa_dates_apply_now($conn, $b, $checkIn, $checkOut)
+            : ars_wa_dates_file_request($conn, $b, $digits, $check, (string)($in['note'] ?? ''), $requestId);
+        jarvis_api_send(['ok' => true, 'done' => $done]);
+    } catch (RuntimeException $e) {
+        if ($e instanceof PDOException) {
+            throw $e; // a database fault is not a message for the guest
+        }
+        jarvis_api_error('cannot_change', $e->getMessage() . ' Nothing was changed.', 409);
+    }
+}
+
+jarvis_api_error('not_found', 'Unknown action. Try my_bookings, submit_payment or change_dates.', 404);
