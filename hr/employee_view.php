@@ -25,6 +25,7 @@ require_once __DIR__ . '/includes/hr_shift_templates.php';
 require_once __DIR__ . '/includes/hr_comp_off.php';
 require_once __DIR__ . '/includes/hr_leave_withdraw.php';
 require_once __DIR__ . '/includes/hr_adjust_attachment.php';
+require_once __DIR__ . '/includes/hr_bonus_month.php';
 
 $roles = current_user_roles($conn);
 $isWorkerSelfService = Guard::isWorker($roles);
@@ -1587,7 +1588,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['reject_cash_adv'])) {
     exit;
 }
 
-// ADD bonus (payroll_run_build.php pays unpaid bonuses dated up to the run's period end, on top of Bonus+)
+// ADD bonus (payroll_run_build.php pays it in the run that ends in the month picked here, on top of Bonus+)
 if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['add_bonus'])) {
     csrf_verify();
     if (!$canManageLoans) {
@@ -1596,19 +1597,26 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['add_bonus'])) {
     }
     $bonusAmount = round((float)($_POST['bonus_amount'] ?? 0), 2);
     $bonusDesc   = trim((string)($_POST['bonus_description'] ?? ''));
+    $bonusMonthReady = hr_bonus_month_ready($conn);
+    $bonusPayMonth = $bonusMonthReady ? hr_bonus_month_from_input($_POST['bonus_month'] ?? '') : null;
     if ($bonusAmount <= 0) {
         $_SESSION['bonus_err'] = 'Enter a bonus amount greater than zero.';
     } elseif ($bonusDesc === '') {
         $_SESSION['bonus_err'] = 'Enter a description for the bonus.';
+    } elseif ($bonusMonthReady && $bonusPayMonth === null) {
+        $_SESSION['bonus_err'] = 'Pick the month this bonus is paid in.';
     } else {
         try {
             // Optional attachments: checked first, so a refused file adds no bonus.
             $bonusFiles = hr_adj_ready($conn, 'bonus') ? hr_adj_save_files('bonus_files', 'bonus', (int)$emp['id'], HR_ADJ_MAX_FILES) : [];
             $stmt = $conn->prepare("
-                INSERT INTO employee_bonuses (employee_id, bonus_date, amount, description, created_by)
-                VALUES (?,?,?,?,?)
+                INSERT INTO employee_bonuses (employee_id, bonus_date, amount, description, created_by" . ($bonusMonthReady ? ', pay_month' : '') . ")
+                VALUES (?,?,?,?,?" . ($bonusMonthReady ? ',?' : '') . ")
             ");
-            $stmt->execute([(int)$emp['id'], date('Y-m-d'), $bonusAmount, mb_substr($bonusDesc, 0, 500), (int)($_SESSION['user']['id'] ?? 0) ?: null]);
+            $stmt->execute(array_merge(
+                [(int)$emp['id'], date('Y-m-d'), $bonusAmount, mb_substr($bonusDesc, 0, 500), (int)($_SESSION['user']['id'] ?? 0) ?: null],
+                $bonusMonthReady ? [$bonusPayMonth] : []
+            ));
             $bonusId = (int)$conn->lastInsertId();
             if ($bonusFiles) {
                 $conn->prepare("UPDATE employee_bonuses SET attachments_json = ? WHERE id = ?")->execute([json_encode($bonusFiles), $bonusId]);
@@ -1625,6 +1633,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['add_bonus'])) {
                     'employee_id' => (int)$emp['id'],
                     'amount' => $bonusAmount,
                     'description' => $bonusDesc,
+                    'pay_month' => $bonusPayMonth,
                 ],
                 'Bonus #' . ($bonusId > 0 ? $bonusId : '?'),
                 isset($_SESSION['user']['id']) ? (int)$_SESSION['user']['id'] : null
@@ -1746,17 +1755,21 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && (isset($_POST['edit_bonus']) || isset
         } else {
             $bonusAmount = round((float)($_POST['bonus_amount'] ?? 0), 2);
             $bonusDesc   = trim((string)($_POST['bonus_description'] ?? ''));
+            $bonusMonthReady = hr_bonus_month_ready($conn);
+            $bonusPayMonth = $bonusMonthReady ? hr_bonus_month_from_input($_POST['bonus_month'] ?? '') : null;
             if ($bonusAmount <= 0) {
                 $_SESSION['bonus_err'] = 'Enter a bonus amount greater than zero.';
             } elseif ($bonusDesc === '') {
                 $_SESSION['bonus_err'] = 'Enter a description for the bonus.';
+            } elseif ($bonusMonthReady && $bonusPayMonth === null) {
+                $_SESSION['bonus_err'] = 'Pick the month this bonus is paid in.';
             } else {
                 $bonusDesc = mb_substr($bonusDesc, 0, 500);
                 // Optional attachments: added to the ones already on this bonus.
                 $bonusOldFiles = hr_adj_files($prevBonusRow['attachments_json'] ?? null);
                 $bonusFiles = hr_adj_ready($conn, 'bonus') ? hr_adj_save_files('bonus_files', 'bonus', (int)$emp['id'], HR_ADJ_MAX_FILES - count($bonusOldFiles)) : [];
-                $conn->prepare("UPDATE employee_bonuses SET amount=?, description=? WHERE id=? AND employee_id=?")
-                     ->execute([$bonusAmount, $bonusDesc, $bonusId, (int)$emp['id']]);
+                $conn->prepare("UPDATE employee_bonuses SET amount=?, description=?" . ($bonusMonthReady ? ', pay_month=?' : '') . " WHERE id=? AND employee_id=?")
+                     ->execute(array_merge([$bonusAmount, $bonusDesc], $bonusMonthReady ? [$bonusPayMonth] : [], [$bonusId, (int)$emp['id']]));
                 if ($bonusFiles) {
                     $conn->prepare("UPDATE employee_bonuses SET attachments_json = ? WHERE id = ? AND employee_id = ?")
                          ->execute([json_encode(array_merge($bonusOldFiles, $bonusFiles)), $bonusId, (int)$emp['id']]);
@@ -1774,8 +1787,10 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && (isset($_POST['edit_bonus']) || isset
                         'employee_id' => (int)$emp['id'],
                         'old_amount' => $prevBonusRow['amount'],
                         'old_description' => $prevBonusRow['description'],
+                        'old_pay_month' => $prevBonusRow['pay_month'] ?? null,
                         'amount' => $bonusAmount,
                         'description' => $bonusDesc,
+                        'pay_month' => $bonusPayMonth,
                     ],
                     'Bonus #' . $bonusId,
                     isset($_SESSION['user']['id']) ? (int)$_SESSION['user']['id'] : null
@@ -2058,6 +2073,7 @@ $bonusTotal = 0.0;
 try {
   $bq = $conn->prepare("
     SELECT b.id, b.bonus_date, b.amount, b.description, b.paid_run_id,
+           " . (hr_bonus_month_ready($conn) ? 'b.pay_month' : 'NULL AS pay_month') . ",
            " . (hr_adj_ready($conn, 'bonus') ? 'b.attachments_json' : 'NULL AS attachments_json') . ",
            COALESCE(pr.payroll_type, 'wps') AS paid_run_type,
            COALESCE(NULLIF(u.fullname,''), u.username) AS added_by
@@ -6735,11 +6751,18 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                 <form method="post" enctype="multipart/form-data" class="row g-2 mb-3">
                                   <?php csrf_field(); ?>
                                   <input type="hidden" name="add_bonus" value="1">
-                                  <div class="col-md-3">
+                                  <?php $bonusMonthOn = hr_bonus_month_ready($conn); $bonusFilesOn = hr_adj_ready($conn, 'bonus'); ?>
+                                  <div class="col-md-<?= $bonusMonthOn ? 2 : 3 ?>">
                                     <label class="form-label">Amount <span class="text-danger">*</span></label>
                                     <input type="number" name="bonus_amount" step="0.01" min="0.01" class="form-control" required>
                                   </div>
-                                  <div class="col-md-<?= hr_adj_ready($conn, 'bonus') ? 5 : 9 ?>">
+                                  <?php if ($bonusMonthOn): ?>
+                                  <div class="col-md-2">
+                                    <label class="form-label">Month <span class="text-danger">*</span></label>
+                                    <input type="month" name="bonus_month" value="<?= date('Y-m') ?>" class="form-control" required title="The payroll month this bonus is paid in">
+                                  </div>
+                                  <?php endif; ?>
+                                  <div class="col-md-<?= ($bonusMonthOn ? 12 : 12) - ($bonusMonthOn ? 4 : 3) - ($bonusFilesOn ? 4 : 0) ?>">
                                     <label class="form-label">Description <span class="text-danger">*</span></label>
                                     <input type="text" name="bonus_description" maxlength="500" class="form-control" required>
                                   </div>
@@ -6761,6 +6784,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                     <thead class="table-light">
                                       <tr>
                                         <th style="width:110px;">Date</th>
+                                        <?php if (hr_bonus_month_ready($conn)): ?><th style="width:110px;">Month</th><?php endif; ?>
                                         <th style="width:130px;">Amount</th>
                                         <th>Description</th>
                                         <?php if ($canManageLoans && hr_adj_ready($conn, 'bonus')): ?>
@@ -6774,10 +6798,13 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                     </thead>
                                     <tbody>
                                       <?php if (!$bonusRows): ?>
-                                      <tr><td colspan="<?= $canManageLoans ? (hr_adj_ready($conn, 'bonus') ? 6 : 5) : 4 ?>" class="text-center text-muted py-4">No bonuses yet.</td></tr>
+                                      <tr><td colspan="<?= ($canManageLoans ? (hr_adj_ready($conn, 'bonus') ? 6 : 5) : 4) + (hr_bonus_month_ready($conn) ? 1 : 0) ?>" class="text-center text-muted py-4">No bonuses yet.</td></tr>
                                       <?php else: foreach ($bonusRows as $bonusRow): ?>
                                       <tr>
                                         <td><?= htmlspecialchars((string)$bonusRow['bonus_date']) ?></td>
+                                        <?php if (hr_bonus_month_ready($conn)): ?>
+                                        <td><?php if (!empty($bonusRow['pay_month'])): ?><?= htmlspecialchars(date('M Y', strtotime((string)$bonusRow['pay_month']))) ?><?php else: ?><span class="text-muted" title="Saved before months existed. Paid in the next payroll run.">&mdash;</span><?php endif; ?></td>
+                                        <?php endif; ?>
                                         <td><?= number_format((float)$bonusRow['amount'],2) ?></td>
                                         <td><?= htmlspecialchars((string)$bonusRow['description']) ?></td>
                                         <?php if ($canManageLoans && hr_adj_ready($conn, 'bonus')): ?>
@@ -6832,6 +6859,7 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
                                                   data-bs-toggle="modal" data-bs-target="#bonusEditModal"
                                                   data-bonus-id="<?= (int)$bonusRow['id'] ?>"
                                                   data-bonus-amount="<?= number_format((float)$bonusRow['amount'],2,'.','') ?>"
+                                                  data-bonus-month="<?= htmlspecialchars(substr((string)($bonusRow['pay_month'] ?: $bonusRow['bonus_date']), 0, 7)) ?>"
                                                   data-bonus-description="<?= htmlspecialchars((string)$bonusRow['description'], ENT_QUOTES, 'UTF-8') ?>"><i class="bi bi-pencil-square"></i> Edit</button>
                                           <form method="post" class="d-inline" onsubmit="return confirm('Delete this bonus?')">
                                             <?php csrf_field(); ?>
@@ -8594,6 +8622,13 @@ require_once __DIR__ . '/includes/hr_layout_header.php';
           <label class="form-label">Amount <span class="text-danger">*</span></label>
           <input type="number" name="bonus_amount" id="bonusEditAmount" step="0.01" min="0.01" class="form-control" required>
         </div>
+        <?php if (hr_bonus_month_ready($conn)): ?>
+        <div class="mb-3">
+          <label class="form-label">Month <span class="text-danger">*</span></label>
+          <input type="month" name="bonus_month" id="bonusEditMonth" class="form-control" required>
+          <div class="form-text">The payroll month this bonus is paid in.</div>
+        </div>
+        <?php endif; ?>
         <div>
           <label class="form-label">Description <span class="text-danger">*</span></label>
           <input type="text" name="bonus_description" id="bonusEditDescription" maxlength="500" class="form-control" required>
@@ -8660,6 +8695,8 @@ document.getElementById('bonusEditModal').addEventListener('show.bs.modal', func
   if (!btn) return;
   document.getElementById('bonusEditId').value = btn.getAttribute('data-bonus-id');
   document.getElementById('bonusEditAmount').value = btn.getAttribute('data-bonus-amount');
+  var bonusMonthInput = document.getElementById('bonusEditMonth');
+  if (bonusMonthInput) bonusMonthInput.value = btn.getAttribute('data-bonus-month') || '';
   document.getElementById('bonusEditDescription').value = btn.getAttribute('data-bonus-description');
 });
 </script>

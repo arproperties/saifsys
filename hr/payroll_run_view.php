@@ -4,6 +4,7 @@
 
 require_once __DIR__.'/../includes/auth.php';
 require_once __DIR__.'/../includes/db_connect.php';
+require_once __DIR__.'/includes/hr_bonus_month.php';
 require_once __DIR__.'/../includes/company_helper.php';
 require_once __DIR__.'/../includes/audit_bridge.php';
 require_once __DIR__.'/includes/hr_payroll_company_access.php';
@@ -94,11 +95,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_pending_bonus']))
         INNER JOIN employees e ON e.id = eb.employee_id AND e.company_id = ?
         INNER JOIN payroll_items pi ON pi.payroll_run_id = ? AND pi.employee_id = eb.employee_id
         WHERE eb.paid_run_id IS NULL AND COALESCE(e.payment_type, 'wps') = ?
+          AND " . hr_bonus_waiting_sql($conn) . "
           " . ($onlyEmployeeId > 0 ? "AND eb.employee_id = ?" : "") . "
         ORDER BY eb.id
         FOR UPDATE
       ");
-      $pendParams = [(int)$run['company_id'], $run_id, $payrollType];
+      $pendParams = array_merge([(int)$run['company_id'], $run_id, $payrollType], hr_bonus_waiting_params($conn, $to));
       if ($onlyEmployeeId > 0) {
         $pendParams[] = $onlyEmployeeId;
       }
@@ -200,11 +202,11 @@ if ($runEditable) try {
            COALESCE(SUM(eb.amount),0) AS amt
     FROM employee_bonuses eb
     INNER JOIN employees e ON e.id = eb.employee_id AND e.company_id = ?
-    WHERE eb.paid_run_id IS NULL AND eb.bonus_date <= ?
+    WHERE eb.paid_run_id IS NULL AND " . hr_bonus_due_sql($conn) . "
     GROUP BY e.id, e.employee_code, e.full_name, e.payment_type
     ORDER BY e.full_name
   ");
-  $bq->execute([(int)($run['company_id'] ?? 0), $to]);
+  $bq->execute(array_merge([(int)($run['company_id'] ?? 0)], hr_bonus_due_params($conn, $to)));
   $liveBonusEmp = [];
   foreach ($bq->fetchAll(PDO::FETCH_ASSOC) as $b) {
     $b['amt'] = round((float)$b['amt'], 2);
@@ -236,10 +238,11 @@ if (!$runEditable && $isLatestRun) try {
     FROM employee_bonuses eb
     INNER JOIN employees e ON e.id = eb.employee_id AND e.company_id = ?
     WHERE eb.paid_run_id IS NULL AND COALESCE(e.payment_type, 'wps') = ?
+      AND " . hr_bonus_waiting_sql($conn) . "
     GROUP BY e.id, e.employee_code, e.full_name
     ORDER BY e.full_name
   ");
-  $bq->execute([(int)($run['company_id'] ?? 0), $payrollType]);
+  $bq->execute(array_merge([(int)($run['company_id'] ?? 0), $payrollType], hr_bonus_waiting_params($conn, $to)));
   $bonusPending = $bq->fetchAll(PDO::FETCH_ASSOC);
 } catch (Throwable $e) {
   $bonusPending = [];
