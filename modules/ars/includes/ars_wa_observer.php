@@ -183,8 +183,10 @@ function ars_wa_booking_request_confirm(PDO $conn, int $id, int $userId): array
     if (!ars_wa_can_confirm($conn, $userId)) {
         return [false, 'Only Owner, Admin or ARS Core can confirm.'];
     }
-    // Claim it, so two taps never make two bookings.
-    $claim = $conn->prepare("UPDATE ars_wa_booking_requests SET status = 'confirming' WHERE id = ? AND status = 'waiting'");
+    // Claim it, so two taps never make two bookings. A claim that is over 5 minutes old died halfway (decided_at
+    // holds the time of the claim until the request is finished): it can be taken again.
+    $claim = $conn->prepare("UPDATE ars_wa_booking_requests SET status = 'confirming', decided_at = NOW()
+        WHERE id = ? AND (status = 'waiting' OR (status = 'confirming' AND decided_at < DATE_SUB(NOW(), INTERVAL 5 MINUTE)))");
     $claim->execute([$id]);
     if ($claim->rowCount() !== 1) {
         return [false, 'That request is not waiting any more.'];
@@ -193,7 +195,7 @@ function ars_wa_booking_request_confirm(PDO $conn, int $id, int $userId): array
     $s->execute([$id]);
     $r = $s->fetch(PDO::FETCH_ASSOC);
     $back = function (string $msg) use ($conn, $id): array {
-        $conn->prepare("UPDATE ars_wa_booking_requests SET status = 'waiting' WHERE id = ? AND status = 'confirming'")->execute([$id]);
+        $conn->prepare("UPDATE ars_wa_booking_requests SET status = 'waiting', decided_at = NULL WHERE id = ? AND status = 'confirming'")->execute([$id]);
         return [false, $msg];
     };
 
@@ -255,7 +257,7 @@ function ars_wa_booking_request_reject(PDO $conn, int $id, int $userId, string $
     if (mb_strlen($reason) < 3) {
         return [false, 'Write why it is rejected.'];
     }
-    $u = $conn->prepare("UPDATE ars_wa_booking_requests SET status = 'rejected', reject_reason = ?, decided_by = ?, decided_at = NOW() WHERE id = ? AND status = 'waiting'");
+    $u = $conn->prepare("UPDATE ars_wa_booking_requests SET status = 'rejected', reject_reason = ?, decided_by = ?, decided_at = NOW() WHERE id = ? AND (status = 'waiting' OR (status = 'confirming' AND decided_at < DATE_SUB(NOW(), INTERVAL 5 MINUTE)))");
     $u->execute([mb_substr($reason, 0, 500), $userId, $id]);
     if ($u->rowCount() !== 1) {
         return [false, 'That request is not waiting any more.'];
