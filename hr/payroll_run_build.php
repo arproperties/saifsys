@@ -14,6 +14,7 @@ require_once __DIR__ . '/includes/hr_wps_guards.php';
 require_once __DIR__ . '/includes/hr_payroll_cashback.php';
 require_once __DIR__ . '/includes/hr_employee_bills.php';
 require_once __DIR__ . '/includes/hr_final_settlement.php';
+require_once __DIR__ . '/includes/hr_bonus_month.php';
 require_role(['Owner','Admin','HR'], $conn);
 
 $run_id = (int)($_GET['id'] ?? $_POST['run_id'] ?? $_POST['id'] ?? 0);
@@ -187,9 +188,11 @@ if (hr_loans_schema_ready($conn)) {
   }
 }
 
-// Unpaid bonuses from the employee profile (Bonus tab) dated up to the end of
-// this run period. A bonus dated inside a period that was already posted is
-// still unpaid, so it carries into the next run. They are paid on top of the
+// Unpaid bonuses from the employee profile (Bonus tab) for this run's month:
+// the month picked on the bonus, matched to the month the run's period ends in.
+// A bonus is paid in that one run only, it does not carry into later months.
+// Bonuses saved before the month existed (pay_month empty) keep the old rule:
+// dated up to the end of this period. They are paid on top of the
 // typed Bonus+ and kept apart in payroll_items.profile_bonus, so a bonus added,
 // changed or deleted after a draft was saved is picked up without touching what
 // was typed. Posting stamps employee_bonuses.paid_run_id so each bonus is paid
@@ -210,9 +213,9 @@ if ($hasProfileBonusCol) try {
     SELECT eb.id, eb.employee_id, eb.amount
     FROM employee_bonuses eb
     INNER JOIN employees e ON e.id = eb.employee_id AND e.company_id = ?
-    WHERE eb.paid_run_id IS NULL AND eb.bonus_date <= ?
+    WHERE eb.paid_run_id IS NULL AND " . hr_bonus_due_sql($conn) . "
   ");
-  $stBonus->execute([$companyId, $to]);
+  $stBonus->execute(array_merge([$companyId], hr_bonus_due_params($conn, $to)));
   foreach ($stBonus->fetchAll(PDO::FETCH_ASSOC) as $r) {
     $bonusEid = (int)$r['employee_id'];
     $bonusByEmp[$bonusEid] = round(($bonusByEmp[$bonusEid] ?? 0) + (float)$r['amount'], 2);
