@@ -99,6 +99,7 @@ foreach ($emps as $employeeRow) {
 
 // Unpaid absence days from attendance: full absent = 1.0, half = 0.5 (on_leave ignored).
 $absByEmp = [];
+$absDatesByEmp = [];   // the days behind each figure, for the hover on "Attendance: n"
 $stAbs = $conn->prepare("
   SELECT a.employee_id, a.work_date, a.status
   FROM attendance a
@@ -117,6 +118,7 @@ foreach($stAbs->fetchAll(PDO::FETCH_ASSOC) as $r){
   }
   $add = (($r['status'] ?? '') === 'half') ? 0.5 : 1.0;
   $absByEmp[$eid] = round(($absByEmp[$eid] ?? 0) + $add, 2);
+  $absDatesByEmp[$eid][] = date('D d M', strtotime($workDate)) . (($r['status'] ?? '') === 'half' ? ' (half day)' : '');
 }
 
 /* ---------------- Overtime (approved) ---------------- */
@@ -757,6 +759,7 @@ foreach ($emps as $e){
     'bonus_changed'=>$bonusChanged,
     'abs_days'=>$autoAbs, 'abs_ded'=>$absDed,
     'att_abs'=>round((float)($absByEmp[$eid] ?? 0), 2),
+    'att_abs_dates'=>implode(', ', $absDatesByEmp[$eid] ?? []),
     'abs_reason'=>isset($_POST['abs_reason'][$eid]) ? (string)$_POST['abs_reason'][$eid]
       : (preg_match('/Abs typed [0-9.]+ vs attendance [0-9.]+: (.*?)(?: \| |$)/', (string)($saved['notes'] ?? ''), $absM) ? $absM[1] : ''),
     'daily_rate'=>$daily,
@@ -1038,7 +1041,7 @@ echo hr_ui_page_header(
                 <td class="col-abs">
                   <input name="abs_days[<?= $eid ?>]" type="number" step="0.5" min="0" value="<?= number_format((float)$r['abs_days'], 2, '.', '') ?>" class="form-control form-control-sm js-abs-days" data-att-abs="<?= number_format($r['att_abs'], 2, '.', '') ?>" title="Full absent = 1; attendance half-day = 0.5">
                   <?php $absDiff = abs((float)$r['abs_days'] - $r['att_abs']) > 0.001; ?>
-                  <div class="small mt-1 js-abs-att <?= $absDiff ? 'text-danger fw-semibold' : 'text-muted' ?>">Attendance: <?= hr_payroll_abs_fmt($r['att_abs']) ?></div>
+                  <div class="small mt-1 js-abs-att <?= $absDiff ? 'text-danger fw-semibold' : 'text-muted' ?>"<?= $r['att_abs_dates'] !== '' ? ' title="' . htmlspecialchars($r['att_abs_dates']) . '" style="cursor:help;text-decoration:underline dotted"' : '' ?>>Attendance: <?= hr_payroll_abs_fmt($r['att_abs']) ?></div>
                   <input name="abs_reason[<?= $eid ?>]" value="<?= htmlspecialchars($r['abs_reason']) ?>" maxlength="120" class="form-control form-control-sm mt-1 js-abs-reason<?= $absDiff ? '' : ' d-none' ?>" placeholder="Why different?" title="Needed when the absent days differ from attendance" <?= $canEditRun ? '' : 'disabled' ?>>
                 </td>
                 <td class="col-money text-muted td-absded"><?= number_format($r['abs_ded'], 2) ?></td>
