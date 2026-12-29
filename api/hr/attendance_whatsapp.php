@@ -23,6 +23,9 @@
  * A day that already has another kind of record (staff app, HR, leave, absent,
  * approved) is left alone: answered ok with "skipped".
  *
+ * A range that goes from pm to am ("9pm-6am", "21:00-06:00", or "(night shift)" in the text) is a night shift: the
+ * row is kept on the date the shift started, and the check-out is the next morning, as HR keeps a night shift.
+ *
  * "status" is optional. Left out (or "present") = a normal day as above. "absent" records the day as Absent
  * and "off" (or "day off") as Day off, with no times; they are written as they are (not Pending), with the same
  * note, and a later message from us can change them, e.g. {"status": "absent"} and then a time = present.
@@ -117,11 +120,15 @@ if ($statusIn === 'absent' || $statusIn === 'absence') {
     wa_att_send(['ok' => false, 'error' => 'status must be present, absent or off.'], 400);
 }
 $times = [];
+$night = false;
 if ($mark !== null) {
     $times = ['00:00'];   // not used: a marked day has no times
 } elseif ($rawTime === '') {
     $times = [WA_ATT_DEFAULT_IN, WA_ATT_DEFAULT_OUT];
 } else {
+    // "(night shift)" in the time text says the range ends the next morning.
+    $nightHint = (bool)preg_match('/night\s*shift/i', $rawTime);
+    $rawTime = trim(preg_replace('/[\s(\[]*night\s*shift[\s)\]]*/i', ' ', $rawTime) ?? $rawTime);
     $parts = preg_split('/\s*(?:-|\x{2013}|\x{2014}|\bto\b)\s*/u', $rawTime) ?: [];
     foreach ($parts as $p) {
         $tt = wa_att_time($p);
@@ -131,13 +138,25 @@ if ($mark !== null) {
         }
         $times[] = $tt;
     }
-    // "9-6" with no am/pm: the end is the evening
-    if (count($times) === 2 && $times[1] <= $times[0] && !preg_match('/[ap]\.?m/i', $parts[1]) && (int)substr($times[1], 0, 2) < 12) {
-        $times[1] = sprintf('%02d:%s', (int)substr($times[1], 0, 2) + 12, substr($times[1], 3));
+    if (count($times) === 2) {
+        $marked = (bool)preg_match('/[ap]\.?m/i', $parts[0] . $parts[1]);
+        if ($nightHint && !$marked && (int)substr($times[0], 0, 2) < 12 && $times[1] < $times[0]) {
+            // "9-6 (night shift)" with no am/pm: from 9 in the evening to 6 in the morning
+            $times[0] = sprintf('%02d:%s', (int)substr($times[0], 0, 2) + 12, substr($times[0], 3));
+        }
+        if ($times[1] <= $times[0]) {
+            if (!preg_match('/[ap]\.?m/i', $parts[1]) && (int)substr($times[1], 0, 2) < 12
+                && sprintf('%02d:%s', (int)substr($times[1], 0, 2) + 12, substr($times[1], 3)) > $times[0]) {
+                // "9-6" with no am/pm: the end is the evening
+                $times[1] = sprintf('%02d:%s', (int)substr($times[1], 0, 2) + 12, substr($times[1], 3));
+            } elseif ((int)substr($times[0], 0, 2) >= 12 && (int)substr($times[1], 0, 2) < 12) {
+                $night = true;   // pm to am ("9pm-6am", "21:00-06:00"): ends the next morning
+            }
+        }
     }
 }
 $time = $times[0] ?? null;
-if (count($times) > 2 || (count($times) === 2 && $times[1] <= $times[0])) {
+if (count($times) > 2 || (count($times) === 2 && $times[1] <= $times[0] && !$night)) {
     $time = null;
 }
 if ($name === '' || ($mark === null && $time === null) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
@@ -259,6 +278,8 @@ if ($mark !== null) {
     $rowNote .= '. ' . ($mark === 'absent' ? 'Marked absent' : 'Marked day off');
 } elseif ($rawTime === '') {
     $rowNote .= '. No time given: 9 to 6';
+} elseif ($night) {
+    $rowNote .= '. Night shift (out is the next morning)';
 }
 $rowNote = mb_substr($rowNote, 0, 255);
 $row = attendance_self_today_row($conn, $employeeId, $date);
@@ -320,6 +341,9 @@ if (count($times) === 2) {
         'check_in' => $checkIn, 'check_out' => $checkOut]);
 }
 $hours = attendance_self_hours($checkIn, $checkOut);
+if ($night) {   // out is the next morning: the same way HR counts a night shift
+    $hours = round(((strtotime('1970-01-02 ' . $checkOut . ' UTC') - strtotime('1970-01-01 ' . $checkIn . ' UTC')) / 3600), 2);
+}
 
 try {
     $conn->prepare(
@@ -343,4 +367,4 @@ try {
 }
 
 wa_att_send(['ok' => true, 'changed' => true, 'matched' => $closest ? 'closest spelling' : ($notSure ? 'first name' : 'name'), 'employee' => $emp['full_name'], 'code' => $emp['employee_code'],
-    'check_in' => $checkIn, 'check_out' => $checkOut]);
+    'check_in' => $checkIn, 'check_out' => $checkOut] + ($night ? ['night_shift' => true, 'hours' => $hours] : []));
