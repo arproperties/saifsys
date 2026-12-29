@@ -23,7 +23,7 @@
  * A day that already has another kind of record (staff app, HR, leave, absent,
  * approved) is left alone: answered ok with "skipped".
  *
- * A range that goes from pm to am ("9pm-6am", "21:00-06:00", or "(night shift)" in the text) is a night shift: the
+ * A range that goes from pm to am ("9pm-6am", "21:00-06:00") is a night shift; with no am/pm ("9-6") it is the normal day: the
  * row is kept on the date the shift started, and the check-out is the next morning, as HR keeps a night shift.
  *
  * "status" is optional. Left out (or "present") = a normal day as above. "absent" records the day as Absent
@@ -126,8 +126,7 @@ if ($mark !== null) {
 } elseif ($rawTime === '') {
     $times = [WA_ATT_DEFAULT_IN, WA_ATT_DEFAULT_OUT];
 } else {
-    // "(night shift)" in the time text says the range ends the next morning.
-    $nightHint = (bool)preg_match('/night\s*shift/i', $rawTime);
+    // "(night shift)" in the time text is only a label: the times decide (pm to am), never a guess from "9-6".
     $rawTime = trim(preg_replace('/[\s(\[]*night\s*shift[\s)\]]*/i', ' ', $rawTime) ?? $rawTime);
     $parts = preg_split('/\s*(?:-|\x{2013}|\x{2014}|\bto\b)\s*/u', $rawTime) ?: [];
     foreach ($parts as $p) {
@@ -139,11 +138,6 @@ if ($mark !== null) {
         $times[] = $tt;
     }
     if (count($times) === 2) {
-        $marked = (bool)preg_match('/[ap]\.?m/i', $parts[0] . $parts[1]);
-        if ($nightHint && !$marked && (int)substr($times[0], 0, 2) < 12 && $times[1] < $times[0]) {
-            // "9-6 (night shift)" with no am/pm: from 9 in the evening to 6 in the morning
-            $times[0] = sprintf('%02d:%s', (int)substr($times[0], 0, 2) + 12, substr($times[0], 3));
-        }
         if ($times[1] <= $times[0]) {
             if (!preg_match('/[ap]\.?m/i', $parts[1]) && (int)substr($times[1], 0, 2) < 12
                 && sprintf('%02d:%s', (int)substr($times[1], 0, 2) + 12, substr($times[1], 3)) > $times[0]) {
