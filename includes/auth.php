@@ -253,4 +253,9 @@ if (isset($conn) && $conn instanceof PDO) {
     // with no employee record.
     require_once __DIR__ . '/attendance_self.php';
     attendance_self_gate_enforce($conn);
+
+    // HR PIN: hr/*.php pages ask for the shared office PIN whenever HR is
+    // opened from outside HR. Off until the Owner sets a PIN.
+    require_once __DIR__ . '/hr_pin_gate.php';
+    hr_pin_gate_enforce($conn);
 }
