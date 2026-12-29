@@ -108,6 +108,31 @@ function login_mfa_set_enforced(PDO $conn, bool $on): void
          ->execute([LOGIN_MFA_SWITCH_KEY, $on ? '1' : '0']);
 }
 
+/**
+ * Required for one person even while the main switch is off (the Owner's
+ * "Require" button). Settings key login_mfa_required.u<id> = '1'.
+ */
+function login_mfa_required_for(PDO $conn, int $userId): bool
+{
+    try {
+        $st = $conn->prepare('SELECT `value` FROM settings WHERE `key` = ? LIMIT 1');
+        $st->execute(['login_mfa_required.u' . $userId]);
+        return (string)$st->fetchColumn() === '1';
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+function login_mfa_set_required_for(PDO $conn, int $userId, bool $on): void
+{
+    if ($on) {
+        $conn->prepare('INSERT INTO settings (`key`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)')
+             ->execute(['login_mfa_required.u' . $userId, '1']);
+    } else {
+        $conn->prepare('DELETE FROM settings WHERE `key` = ?')->execute(['login_mfa_required.u' . $userId]);
+    }
+}
+
 /** The user's row, null when they have not scanned yet, false when the table is missing. */
 function login_mfa_row(PDO $conn, int $userId)
 {
@@ -251,7 +276,7 @@ function login_mfa_gate_enforce(PDO $conn): void
     if ($row === false) {
         return; // table not created yet: never lock everyone out
     }
-    $enforced = login_mfa_enforced($conn);
+    $enforced = login_mfa_enforced($conn) || login_mfa_required_for($conn, $uid);
     if ($row === null && !$enforced) {
         // Switch off and this user has not set it up — except when they are
         // confirming a setup they started on login_mfa_settings.php.
