@@ -4215,6 +4215,11 @@ require __DIR__ . '/includes/admin/admin_layout_header.php';
                 <li><a href="<?= get_base_path() ?>/hr/leave_types.php">Leave types</a></li>
                 <li><a href="<?= get_base_path() ?>/settings.php?tab=cash_advance_policy">Cash advance / loan policy</a></li>
                 <li><a href="<?= get_base_path() ?>/hr/org_units.php?tab=reminders">HR document expiry reminders</a> (SMTP via Email tab)</li>
+                <?php if (has_role('Owner', $conn)): ?>
+                <li><a href="<?= get_base_path() ?>/hr_pin_settings.php">HR PIN</a> (office PIN to open HR)</li>
+                <li><a href="<?= get_base_path() ?>/login_mfa_settings.php">Login authenticator</a> (code after password, reset lost phones)</li>
+                <?php endif; ?>
+
               </ul>
             </div>
           </div>

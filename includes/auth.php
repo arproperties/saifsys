@@ -244,6 +244,11 @@ if (empty($_SESSION['user_id']) && !empty($_COOKIE['rememberme']) && isset($conn
 
 // Role-based guard enforcement
 if (isset($conn) && $conn instanceof PDO) {
+    // Authenticator code after the password (and after remember-me). Off until
+    // the Owner switches it on; users who already scanned the QR are asked anyway.
+    require_once __DIR__ . '/login_mfa.php';
+    login_mfa_gate_enforce($conn);
+
     require_once __DIR__ . '/../lib/Guard.php';
     Guard::enforce($conn);
 
@@ -253,4 +258,9 @@ if (isset($conn) && $conn instanceof PDO) {
     // with no employee record.
     require_once __DIR__ . '/attendance_self.php';
     attendance_self_gate_enforce($conn);
+
+    // HR PIN: hr/*.php pages ask for the shared office PIN whenever HR is
+    // opened from outside HR. Off until the Owner sets a PIN.
+    require_once __DIR__ . '/hr_pin_gate.php';
+    hr_pin_gate_enforce($conn);
 }
