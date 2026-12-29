@@ -26,6 +26,7 @@ if (!ars_wa_can_confirm($conn, $userId)) {
 ars_wa_payments_ensure($conn);
 ars_wa_dates_ensure($conn);
 ars_wa_observer_ensure($conn);
+ars_wa_observer_fix_orphans($conn, $arsCompanyId);
 $show = in_array($_GET['show'] ?? '', ['done', 'dates', 'dates_done', 'bookings', 'bookings_done'], true) ? $_GET['show'] : 'waiting';
 
 $flash = null;
@@ -43,9 +44,23 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $hintRow = $conn->prepare('SELECT account_hint FROM ars_wa_payments WHERE id = ? AND company_id = ?');
         $hintRow->execute([$waId, $arsCompanyId]);
         $hint = (string)($hintRow->fetchColumn() ?: '');
-        [$ok, $msg] = $do === 'reject'
+        // A payment from WA Observer is checked against what the booking still owes right now, so two waiting
+        // payments cannot together overpay it (the booking page's own check is not in this path).
+        $over = null;
+        if ($do !== 'reject') {
+            $ow = $conn->prepare("SELECT b.* FROM ars_wa_payments w JOIN ars_bookings b ON b.id = w.booking_id
+                WHERE w.id = ? AND w.company_id = ? AND w.status = 'waiting' AND w.source = 'observer'");
+            $ow->execute([$waId, $arsCompanyId]);
+            if ($ob = $ow->fetch(PDO::FETCH_ASSOC)) {
+                $left = ars_wa_balance($conn, $ob)['balance'];
+                if (round((float)($_POST['amount'] ?? 0), 2) - $left > 0.004) {
+                    $over = 'AED ' . number_format((float)($_POST['amount'] ?? 0), 2) . ' is more than the balance of AED ' . number_format(max($left, 0), 2) . ' on ' . $ob['booking_number'] . '. Change the amount, or reject it.';
+                }
+            }
+        }
+        [$ok, $msg] = $over !== null ? [false, $over] : ($do === 'reject'
             ? ars_wa_payment_reject($conn, $waId, $userId, (string)($_POST['reason'] ?? ''))
-            : ars_wa_payment_confirm($conn, $waId, $userId, $_POST);
+            : ars_wa_payment_confirm($conn, $waId, $userId, $_POST));
         if ($ok && $do !== 'reject' && $hint !== '') {   // the next payment that says the same is one tap
             ars_wa_observer_learn($conn, $arsCompanyId, (string)($_POST['payment_method'] ?? ''), $hint, trim((string)($_POST['receipt_account_code'] ?? '')));
         }
@@ -281,6 +296,12 @@ ars_shell_begin([
         ?>
         <?php if ($r['status'] === 'waiting' && (int)$r['booking_id'] === 0): ?>
         <div class="alert alert-warning py-2 small mb-2">This guest's booking is not confirmed yet. Confirm it on the <a href="wa_payments.php?show=bookings">Bookings</a> tab first; the payment is then ready here.</div>
+        <form method="post" class="row g-2 mt-1">
+            <?php csrf_field(); ?>
+            <input type="hidden" name="id" value="<?= (int)$r['id'] ?>"><input type="hidden" name="do" value="reject">
+            <div class="col-9 col-md-6"><input name="reason" placeholder="Why it is rejected" class="form-control form-control-sm" required minlength="3"></div>
+            <div class="col-3 col-md-2"><button class="btn btn-outline-danger btn-sm w-100">Reject</button></div>
+        </form>
         <?php elseif ($r['status'] === 'waiting' && $oneTap !== ''): ?>
         <div class="small mb-2 text-muted">Paid <?= h($r['payment_date'] ?: substr((string)$r['created_at'], 0, 10)) ?> · <?= h($methodLabel[$r['payment_method']] ?? $r['payment_method']) ?> · into <?= h($r['account_hint'] ?: $oneTap) ?></div>
         <form method="post" class="d-inline">

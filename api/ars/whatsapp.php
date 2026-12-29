@@ -86,10 +86,10 @@ $files = array_slice($files, 0, 10);
 // The same Idempotency-Key never files twice (WA Observer sends one per record).
 $requestId = preg_replace('/[^A-Za-z0-9:._-]/', '', mb_substr((string)($_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? ''), 0, 80)) ?: null;
 
-if (preg_match('/^\s*new\s+booking\b/i', $text)) {
+if (preg_match('/^\s*new\s+booking\s*:/i', $text)) {
     $GLOBALS['wa_ars_type'] = 'booking';
     require __DIR__ . '/whatsapp_booking.php';
-} elseif (preg_match('/^\s*payment\s+received\b/i', $text)) {
+} elseif (preg_match('/^\s*payment\s+received\s*:/i', $text)) {
     $GLOBALS['wa_ars_type'] = 'payment';
     require __DIR__ . '/whatsapp_payment.php';
 } else {

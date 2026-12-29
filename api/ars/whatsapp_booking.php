@@ -96,7 +96,7 @@ ars_wa_observer_ensure($conn);
 $phoneKey = substr(preg_replace('/\D+/', '', $f['phone']), -9);
 $dupReq = $conn->prepare("SELECT id FROM ars_wa_booking_requests
     WHERE company_id = ? AND unit_id = ? AND check_in = ? AND check_out = ? AND status IN ('waiting', 'confirming')
-      AND ((? <> '' AND guest_phone LIKE ?) OR (? <> '' AND guest_email = ?)) LIMIT 1");
+      AND ((? <> '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(guest_phone, ' ', ''), '+', ''), '-', ''), '(', ''), ')', '') LIKE ?) OR (? <> '' AND guest_email = ?)) LIMIT 1");
 $dupReq->execute([$cid, (int)$unit['id'], $f['check_in'], $f['check_out'], $phoneKey, '%' . $phoneKey, $f['email'], $f['email']]);
 if ($dupId = $dupReq->fetchColumn()) {
     wa_ars_send(['ok' => true, 'request' => null, 'duplicate_of' => 'waiting booking #' . $dupId]);

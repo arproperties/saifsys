@@ -112,7 +112,8 @@ $cid = getArsCompanyId($conn);
 $f = wa_pay_parse($text);
 $why = [];
 
-$amount = $f['amount'] === '' ? 0.0 : round((float)str_replace(',', '', preg_replace('/[^0-9.,]/', '', $f['amount'])), 2);
+// Only the FIRST number of the line ("2600 (balance 400)" is 2600, not 2600400).
+$amount = ($f['amount'] !== '' && preg_match('/\d[\d,]*(?:\.\d+)?/', $f['amount'], $am)) ? round((float)str_replace(',', '', $am[0]), 2) : 0.0;
 if ($amount <= 0) {
     $why[] = 'The amount is missing or not more than zero.';
 }
@@ -177,14 +178,21 @@ if ($f['booking'] !== '') {
             $cands = $owing;
         }
     }
-    if (count($cands) === 0) {
-        // The booking message came just before and an admin has not confirmed it yet: the payment waits for it.
+    {
+        // The booking message may have come just before and an admin has not confirmed it yet: the payment waits for it.
+        // Looked at even when an older booking of the same guest fits, so the two are never mixed up.
         ars_wa_observer_ensure($conn);
         $rq = $conn->prepare("SELECT * FROM ars_wa_booking_requests WHERE company_id = ? AND status IN ('waiting', 'confirming')" . ($unitIds ? ' AND unit_id IN (' . implode(',', array_fill(0, count($unitIds), '?')) . ')' : '') . ' ORDER BY id DESC LIMIT 50');
         $rq->execute(array_merge([$cid], $unitIds ?: []));
         $reqs = array_values(array_filter($rq->fetchAll(PDO::FETCH_ASSOC), fn($r) => ($f['name'] !== '' && wa_pay_same_name($f['name'], (string)$r['guest_name']))
             || ($f['phone'] !== '' && $r['guest_phone'] && ars_wa_same_phone((string)$r['guest_phone'], preg_replace('/\D+/', '', $f['phone'])))));
-        if (count($reqs) === 1) {
+        if ($reqs && $cands) {
+            wa_ars_refuse(['This guest has a booking (' . implode(', ', array_map(fn($r) => $r['booking_number'] . ' ' . $r['check_in'] . ' to ' . $r['check_out'], array_slice($cands, 0, 3))) . ') and a booking request still waiting for an admin. Put the Booking No. in the message, or confirm the booking request first.']);
+        }
+        if (count($reqs) > 1 && !$cands) {
+            wa_ars_refuse(['More than one booking request is waiting for this guest. Confirm them first, or put the Booking No. in the message.']);
+        }
+        if (count($reqs) === 1 && !$cands) {
             $pendingReq = $reqs[0];
             $b = ['id' => 0, 'booking_number' => null, 'guest_id' => 0, 'guest_phone' => (string)$pendingReq['guest_phone'],
                 'first_name' => (string)$pendingReq['guest_name'], 'last_name' => '', 'unit_number' => (string)$pendingReq['unit_label'], 'company_id' => $cid];

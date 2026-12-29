@@ -112,11 +112,64 @@ function ars_wa_observer_link_payments(PDO $conn, int $requestId, int $bookingId
             @unlink($path);
         }
     }
-    @rmdir($dir);
+    ars_wa_observer_clear_stash($requestId);   // a slip that could not be moved is not kept lying around
     $conn->prepare("UPDATE ars_wa_payments SET booking_id = ?, booking_number = ?, guest_id = ?, attachment_id = COALESCE(attachment_id, ?)
         WHERE booking_request_id = ? AND booking_id = 0 AND status = 'waiting'")
         ->execute([$bookingId, $bookingNumber, $guestId, $ids[0] ?? null, $requestId]);
     $conn->prepare("UPDATE ars_wa_payments SET guest_note = REPLACE(guest_note, ' (not confirmed yet)', '') WHERE booking_request_id = ?")->execute([$requestId]);
+
+    // Filing could not check the balance (no booking yet): payments that together are more than the booking owes are rejected.
+    $b = $conn->prepare('SELECT * FROM ars_bookings WHERE id = ? AND company_id = ?');
+    $b->execute([$bookingId, $cid]);
+    if ($booking = $b->fetch(PDO::FETCH_ASSOC)) {
+        $left = ars_wa_balance($conn, $booking)['balance'];
+        $ps = $conn->prepare("SELECT id, amount FROM ars_wa_payments WHERE booking_request_id = ? AND booking_id = ? AND status = 'waiting' ORDER BY id");
+        $ps->execute([$requestId, $bookingId]);
+        foreach ($ps->fetchAll(PDO::FETCH_ASSOC) as $p) {
+            if ((float)$p['amount'] - $left > 0.004) {
+                $conn->prepare("UPDATE ars_wa_payments SET status = 'rejected', decided_at = NOW(), reject_reason = ? WHERE id = ? AND status = 'waiting'")
+                    ->execute(['More than the balance of the booking (AED ' . number_format(max($left, 0), 2) . ' left)', (int)$p['id']]);
+            } else {
+                $left -= (float)$p['amount'];
+            }
+        }
+    }
+}
+
+function ars_wa_observer_clear_stash(int $requestId): void
+{
+    $dir = ars_wa_observer_stash_dir($requestId);
+    foreach (glob($dir . '/*') ?: [] as $f) {
+        @unlink($f);
+    }
+    @rmdir($dir);
+}
+
+/**
+ * Payments that are still waiting for a booking request that has been decided since: the booking was confirmed or
+ * rejected at the very moment the payment was filed, or linking failed. Run when the page opens, so none stays stuck.
+ */
+function ars_wa_observer_fix_orphans(PDO $conn, int $cid): void
+{
+    $s = $conn->prepare("SELECT DISTINCT r.id, r.status, r.booking_id, b.booking_number, b.guest_id
+        FROM ars_wa_payments w
+        JOIN ars_wa_booking_requests r ON r.id = w.booking_request_id
+        LEFT JOIN ars_bookings b ON b.id = r.booking_id
+        WHERE w.company_id = ? AND w.booking_id = 0 AND w.status = 'waiting' AND r.status IN ('confirmed', 'rejected')");
+    $s->execute([$cid]);
+    foreach ($s->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        try {
+            if ($r['status'] === 'confirmed' && (int)$r['booking_id'] > 0) {
+                ars_wa_observer_link_payments($conn, (int)$r['id'], (int)$r['booking_id'], (string)$r['booking_number'], (int)$r['guest_id'], $cid);
+            } else {
+                $conn->prepare("UPDATE ars_wa_payments SET status = 'rejected', reject_reason = 'Its booking request was rejected', decided_at = NOW()
+                    WHERE booking_request_id = ? AND booking_id = 0 AND status = 'waiting'")->execute([(int)$r['id']]);
+                ars_wa_observer_clear_stash((int)$r['id']);
+            }
+        } catch (Throwable $e) {
+            error_log('ARS WhatsApp observer orphan payment: ' . $e->getMessage());
+        }
+    }
 }
 
 function ars_wa_observer_hint_key(string $hint): string
@@ -265,9 +318,6 @@ function ars_wa_booking_request_reject(PDO $conn, int $id, int $userId, string $
     // Payments that waited for this booking cannot go anywhere: they are rejected with it.
     $conn->prepare("UPDATE ars_wa_payments SET status = 'rejected', reject_reason = 'Its booking request was rejected', decided_by = ?, decided_at = NOW()
         WHERE booking_request_id = ? AND booking_id = 0 AND status = 'waiting'")->execute([$userId, $id]);
-    foreach (glob(ars_wa_observer_stash_dir($id) . '/*') ?: [] as $f) {
-        @unlink($f);
-    }
-    @rmdir(ars_wa_observer_stash_dir($id));
+    ars_wa_observer_clear_stash($id);
     return [true, 'Rejected. Nothing was booked.'];
 }
