@@ -23,6 +23,11 @@
  * A day that already has another kind of record (staff app, HR, leave, absent,
  * approved) is left alone: answered ok with "skipped".
  *
+ * "status" is optional. Left out (or "present") = a normal day as above. "absent" records the day as Absent
+ * and "off" (or "day off") as Day off, with no times; they are written as they are (not Pending), with the same
+ * note, and a later message from us can change them, e.g. {"status": "absent"} and then a time = present.
+ *   POST JSON {"name": "Ali Khan", "date": "2026-12-26", "status": "absent"}
+ *
  * Sending the same message again changes nothing.
  */
 
@@ -101,8 +106,20 @@ $name = trim((string)($in['name'] ?? ''));
 $date = trim((string)($in['date'] ?? ''));
 // No time given = the normal day, 09:00 to 18:00. "9am-6pm" = both times. One time alone behaves like the camera.
 $rawTime = trim((string)($in['time'] ?? ''));
+// "status": absent / off (day off) record the day without times; anything else is a normal day.
+$statusIn = strtolower(trim(preg_replace('/[\s_-]+/', ' ', (string)($in['status'] ?? ''))));
+$mark = null;   // the attendance status to write when the day is marked, null = a normal day with times
+if ($statusIn === 'absent' || $statusIn === 'absence') {
+    $mark = 'absent';
+} elseif ($statusIn === 'off' || $statusIn === 'day off') {
+    $mark = 'day_off';
+} elseif ($statusIn !== '' && $statusIn !== 'present') {
+    wa_att_send(['ok' => false, 'error' => 'status must be present, absent or off.'], 400);
+}
 $times = [];
-if ($rawTime === '') {
+if ($mark !== null) {
+    $times = ['00:00'];   // not used: a marked day has no times
+} elseif ($rawTime === '') {
     $times = [WA_ATT_DEFAULT_IN, WA_ATT_DEFAULT_OUT];
 } else {
     $parts = preg_split('/\s*(?:-|\x{2013}|\x{2014}|\bto\b)\s*/u', $rawTime) ?: [];
@@ -123,8 +140,8 @@ $time = $times[0] ?? null;
 if (count($times) > 2 || (count($times) === 2 && $times[1] <= $times[0])) {
     $time = null;
 }
-if ($name === '' || $time === null || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
-    wa_att_send(['ok' => false, 'error' => 'name, date (YYYY-MM-DD) and time (HH:MM) are required.'], 400);
+if ($name === '' || ($mark === null && $time === null) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+    wa_att_send(['ok' => false, 'error' => 'name and date (YYYY-MM-DD) are required, and time (HH:MM) unless status is absent or off.'], 400);
 }
 $d = DateTimeImmutable::createFromFormat('!Y-m-d', $date, attendance_self_tz());
 if (!$d || $d->format('Y-m-d') !== $date) {
@@ -136,6 +153,13 @@ if ($d > $today) {
 }
 if ($d < $today->modify('-' . WA_ATT_MAX_AGE_DAYS . ' days')) {
     wa_att_send(['ok' => false, 'error' => 'date is more than ' . WA_ATT_MAX_AGE_DAYS . ' days old; HR enters it by hand.'], 422);
+}
+
+if ($mark === 'day_off') {
+    $col = $conn->query("SHOW COLUMNS FROM attendance LIKE 'status'")->fetch(PDO::FETCH_ASSOC);
+    if (!$col || strpos((string)$col['Type'], "'day_off'") === false) {
+        wa_att_send(['ok' => false, 'error' => 'Day off is not set up in this database yet (run migrations/hr_attendance_day_off.sql).'], 422);
+    }
 }
 
 // Match the name against current employees only.
@@ -231,7 +255,9 @@ $rowNote = WA_ATT_NOTE;
 if ($notSure) {
     $rowNote .= '. "' . $name . '" = ' . $emp['full_name'] . ' (' . $emp['employee_code'] . '), ' . ($closest ? 'closest name' : 'first name only');
 }
-if ($rawTime === '') {
+if ($mark !== null) {
+    $rowNote .= '. ' . ($mark === 'absent' ? 'Marked absent' : 'Marked day off');
+} elseif ($rawTime === '') {
     $rowNote .= '. No time given: 9 to 6';
 }
 $rowNote = mb_substr($rowNote, 0, 255);
@@ -240,13 +266,39 @@ $checkIn = $row && $row['check_in'] ? substr((string)$row['check_in'], 0, 5) : n
 $checkOut = $row && $row['check_out'] ? substr((string)$row['check_out'], 0, 5) : null;
 
 if ($row) {
-    $mine = (string)$row['source'] === 'import' && (string)$row['status'] === 'pending'
+    $mine = (string)$row['source'] === 'import' && in_array((string)$row['status'], ['pending', 'absent', 'day_off'], true)
         && strpos((string)($row['notes'] ?? ''), WA_ATT_NOTE) === 0;
     $empty = (string)$row['status'] === 'pending' && empty($row['check_in']) && empty($row['check_out']);
     if (!$mine && !$empty) {
         wa_att_send(['ok' => true, 'skipped' => 'This day is already recorded (' . $row['source'] . ', ' . $row['status'] . ').',
             'employee' => $emp['full_name'], 'code' => $emp['employee_code']]);
     }
+}
+
+if ($mark !== null) {
+    if ($row && (string)$row['status'] === $mark && (string)$row['source'] === 'import') {
+        wa_att_send(['ok' => true, 'changed' => false, 'status' => $mark, 'employee' => $emp['full_name'], 'code' => $emp['employee_code']]);
+    }
+    try {
+        $conn->prepare(
+            "INSERT INTO attendance (employee_id, work_date, check_in, check_out, hours, status, source, notes, company_id)
+             VALUES (?, ?, NULL, NULL, NULL, ?, 'import', ?, ?)
+             ON DUPLICATE KEY UPDATE
+                check_in = NULL, check_out = NULL, hours = NULL, status = VALUES(status),
+                source = 'import', notes = VALUES(notes), updated_at = NOW()"
+        )->execute([$employeeId, $date, $mark, $rowNote, (int)($emp['company_id'] ?: 1)]);
+    } catch (PDOException $e) {
+        wa_att_send(['ok' => false, 'error' => 'Could not save the attendance.'], 500);
+    }
+    try {
+        $saved = attendance_self_today_row($conn, $employeeId, $date);
+        attendance_self_audit($conn, 'attendance_whatsapp', (int)($saved['id'] ?? 0), $emp,
+            'WhatsApp attendance: ' . $mark . ' on ' . $date,
+            ['employee_id' => $employeeId, 'work_date' => $date, 'status' => $mark, 'source' => 'import']);
+    } catch (Throwable $e) {
+        // the log never stops the attendance answer
+    }
+    wa_att_send(['ok' => true, 'changed' => true, 'status' => $mark, 'matched' => $closest ? 'closest spelling' : ($notSure ? 'first name' : 'name'), 'employee' => $emp['full_name'], 'code' => $emp['employee_code']]);
 }
 
 if (count($times) === 2) {
@@ -275,7 +327,7 @@ try {
          VALUES (?, ?, ?, ?, ?, 'pending', 'import', ?, ?)
          ON DUPLICATE KEY UPDATE
             check_in = VALUES(check_in), check_out = VALUES(check_out), hours = VALUES(hours),
-            source = 'import', notes = VALUES(notes), updated_at = NOW()"
+            status = 'pending', source = 'import', notes = VALUES(notes), updated_at = NOW()"
     )->execute([$employeeId, $date, $checkIn, $checkOut, $hours, $rowNote, (int)($emp['company_id'] ?: 1)]);
 } catch (PDOException $e) {
     wa_att_send(['ok' => false, 'error' => 'Could not save the attendance.'], 500);
