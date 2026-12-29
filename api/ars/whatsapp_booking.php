@@ -39,6 +39,16 @@ $parsed = ars_wa_booking_parse($text);
 $f = $parsed['fields'];
 $why = $parsed['errors'];
 
+// No VAT unless the message says so (the paste page adds 5% by default; this door does not).
+// "VAT: inclusive" = the amount already has VAT in it; "VAT: exclusive / 5% / added" = VAT is added on top.
+$f['vat_mode'] = 'none';
+if (preg_match('/^\s*vat[^:\r\n]*:\s*([^\r\n]*)/im', $text, $vm) && trim($vm[1]) !== '') {
+    $v = strtolower(trim($vm[1]));
+    if (preg_match('/^(none|no\b|nil|0\b|exempt|n\/a|-)/', $v)) $f['vat_mode'] = 'none';
+    elseif (str_contains($v, 'incl')) $f['vat_mode'] = 'inclusive';
+    else $f['vat_mode'] = 'exclusive';
+}
+
 // "Rate Type: Nightly / Rate (AED): 2600 /- (total)": the amount is the whole stay.
 if ($f['pricing_mode'] === 'nightly' && $f['rate_override'] !== null
         && preg_match('/^\s*rate[^:\r\n]*:[^\r\n]*\btotal\b/im', $text)) {
@@ -125,7 +135,7 @@ if ($f['discount_type'] !== '') { $q['manual_discount_type'] = $f['discount_type
 $amountText = $f['pricing_mode'] !== 'nightly' && $f['manual_total_amount'] !== null
     ? 'AED ' . number_format((float)$f['manual_total_amount'], 2) . ' total'
     : ($f['rate_override'] !== null ? 'AED ' . number_format((float)$f['rate_override'], 2) . ' per night' : 'unit default rate');
-$amountText .= ', VAT ' . ($f['vat_mode'] === 'inclusive' ? 'included' : ($f['vat_mode'] === 'exclusive' ? 'added' : (string)$f['vat_mode']));
+$amountText .= ', VAT ' . ($f['vat_mode'] === 'inclusive' ? 'included' : ($f['vat_mode'] === 'exclusive' ? 'added' : 'none'));
 
 $conn->prepare('INSERT INTO ars_wa_booking_requests
     (company_id, unit_id, unit_label, guest_name, guest_phone, guest_email, check_in, check_out, nights, num_guests, amount_text, payload, message_text, request_id)
