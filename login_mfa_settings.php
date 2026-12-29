@@ -40,6 +40,17 @@ if ($tableOk && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 unset($_SESSION[LOGIN_MFA_SESSION_KEY]);
             }
         }
+    } elseif ($action === 'require' || $action === 'unrequire') {
+        $target = (int)($_POST['user_id'] ?? 0);
+        if ($target > 0) {
+            $on = $action === 'require';
+            login_mfa_set_required_for($conn, $target, $on);
+            login_mfa_audit($on ? 'login_mfa_required' : 'login_mfa_not_required',
+                'Authenticator ' . ($on ? 'required' : 'no longer required') . ' for user #' . $target, true, $target);
+            $msg = $on
+                ? 'Required for this person. At their next sign-in they scan the QR, then enter a code every time.'
+                : 'No longer required for this person. If they already set it up they are still asked; press Reset to stop that.';
+        }
     } elseif ($action === 'setup_me') {
         // Forget that this session passed, so the gate shows the QR now.
         login_mfa_reset($conn, $me);
@@ -54,9 +65,11 @@ $enforced = $tableOk && login_mfa_enforced($conn);
 $users = [];
 if ($tableOk) {
     $users = $conn->query("
-        SELECT u.id, u.username, u.fullname, m.enabled_at, m.locked_until
+        SELECT u.id, u.username, u.fullname, m.enabled_at, m.locked_until,
+               (s.`value` = '1') AS required_one
         FROM `user` u
         LEFT JOIN user_mfa m ON m.user_id = u.id
+        LEFT JOIN settings s ON s.`key` = CONCAT('login_mfa_required.u', u.id)
         WHERE u.is_active = 1
           AND NOT EXISTS (SELECT 1 FROM tenant_portal_accounts t WHERE t.user_id = u.id AND t.status = 'approved')
         ORDER BY (m.user_id IS NULL), u.fullname, u.username
@@ -128,8 +141,24 @@ $setUp = count(array_filter($users, fn($u) => $u['enabled_at'] !== null));
               <?php else: ?>
                 <span class="badge text-bg-light border">Not yet</span>
               <?php endif; ?>
+              <?php if (!empty($u['required_one']) && !$enforced): ?>
+                <span class="badge text-bg-primary">Required</span>
+              <?php endif; ?>
             </td>
             <td class="text-end pe-3">
+              <?php if (!$enforced): ?>
+              <form method="post" class="d-inline">
+                <?php csrf_field(); ?>
+                <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+                <?php if (!empty($u['required_one'])): ?>
+                  <input type="hidden" name="action" value="unrequire">
+                  <button class="btn btn-sm btn-outline-secondary">Not required</button>
+                <?php else: ?>
+                  <input type="hidden" name="action" value="require">
+                  <button class="btn btn-sm btn-outline-primary">Require</button>
+                <?php endif; ?>
+              </form>
+              <?php endif; ?>
               <?php if ($u['enabled_at']): ?>
               <form method="post" class="d-inline" onsubmit="return confirm('Reset authenticator for <?= $h(addslashes($u['fullname'] ?: $u['username'])) ?>? They scan a new QR at next sign-in.');">
                 <?php csrf_field(); ?><input type="hidden" name="action" value="reset"><input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
