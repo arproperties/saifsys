@@ -128,6 +128,9 @@ if ($date === null) {
 } elseif ($date > $today) {
     $why[] = 'The payment date is in the future.';
 }
+if ($f['unit'] === '') {
+    $why[] = 'Unit number is missing.';
+}
 if ($f['booking'] === '' && $f['name'] === '' && $f['phone'] === '') {
     $why[] = 'Give the Booking No. or the guest name.';
 }
@@ -147,15 +150,17 @@ if ($f['booking'] !== '') {
     if (!$b) {
         wa_ars_refuse(['No open booking with the number "' . $f['booking'] . '".']);
     }
-} else {
-    $unitIds = null;
-    if ($f['unit'] !== '') {
-        $units = ars_wa_booking_find_units($conn, $cid, $f['unit']);
-        if (!$units) {
-            wa_ars_refuse(['No short-term unit with the number "' . $f['unit'] . '".']);
-        }
-        $unitIds = array_map(fn($u) => (int)$u['id'], $units);
+    // The unit in the message has to be the unit of that booking.
+    $unitOk = array_map(fn($u) => (int)$u['id'], ars_wa_booking_find_units($conn, $cid, $f['unit']));
+    if (!in_array((int)$b['unit_id'], $unitOk, true)) {
+        wa_ars_refuse(['Unit "' . $f['unit'] . '" is not the unit of booking ' . $b['booking_number'] . ' (' . $b['unit_number'] . ').']);
     }
+} else {
+    $units = ars_wa_booking_find_units($conn, $cid, $f['unit']);
+    if (!$units) {
+        wa_ars_refuse(['No short-term unit with the number "' . $f['unit'] . '".']);
+    }
+    $unitIds = array_map(fn($u) => (int)$u['id'], $units);
     $sql = "SELECT b.*, g.first_name, g.last_name, g.phone AS guest_phone, u.unit_number FROM ars_bookings b
         JOIN ars_guests g ON g.id = b.guest_id LEFT JOIN re_units u ON u.id = b.unit_id
         WHERE b.company_id = ? AND b.status NOT IN ('cancelled', 'expired')
