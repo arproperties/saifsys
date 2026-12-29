@@ -37,6 +37,9 @@ function rpay_reem(string $code, string $method, string $path = '', ?array $json
     if (!binv_reem_configured()) {
         throw new BinvError('Recurrent Income is not connected to Reem yet: REEM_URL and REEM_DOOR_KEY are missing from config.php.', 503);
     }
+    if (strtoupper($method) !== 'GET' && session_status() === PHP_SESSION_ACTIVE) {
+        unset($_SESSION['rc_cache']); // a save: the calendar reads Reem again (calendar.php keeps reads for 2 minutes)
+    }
     try {
         return binv_reem($code, $method, $path, $json, null, false, $timeout, RPAY_REEM_PATH);
     } catch (BinvError $e) {

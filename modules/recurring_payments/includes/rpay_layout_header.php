@@ -115,6 +115,9 @@ if (is_file($asWidget)) { require $asWidget; }
       <a href="<?= h($rpayBase) ?>/index.php" class="slink <?= in_array($currentPage, ['index.php', 'pay.php', 'due_edit.php'], true) ? 'active' : '' ?>">
         <span class="sicon"><i class="bi bi-cash-coin"></i></span><span class="slabel">Payments</span>
       </a>
+      <a href="<?= h($rpayBase) ?>/calendar.php" class="slink <?= $currentPage === 'calendar.php' ? 'active' : '' ?>">
+        <span class="sicon"><i class="bi bi-calendar3"></i></span><span class="slabel">Calendar</span>
+      </a>
       <a href="<?= h($rpayBase) ?>/entries.php" class="slink <?= in_array($currentPage, ['entries.php', 'entry_form.php'], true) ? 'active' : '' ?>">
         <span class="sicon"><i class="bi bi-arrow-repeat"></i></span><span class="slabel">Entries</span>
       </a>
