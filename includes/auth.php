@@ -244,6 +244,11 @@ if (empty($_SESSION['user_id']) && !empty($_COOKIE['rememberme']) && isset($conn
 
 // Role-based guard enforcement
 if (isset($conn) && $conn instanceof PDO) {
+    // Authenticator code after the password (and after remember-me). Off until
+    // the Owner switches it on; users who already scanned the QR are asked anyway.
+    require_once __DIR__ . '/login_mfa.php';
+    login_mfa_gate_enforce($conn);
+
     require_once __DIR__ . '/../lib/Guard.php';
     Guard::enforce($conn);
 
