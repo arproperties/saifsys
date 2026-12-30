@@ -137,7 +137,7 @@ if (($_GET['ajax'] ?? '') === 'panel') {
             $occ = array_values(array_filter(rpay_room_beds($conn, $roomId), function ($b) { return $b['status'] === 'occupied'; }));
             foreach ($pays as $d) {
                 $t = rpay_payment_tenant($occ, (string)($d['title'] ?? ''));
-                if ($t && (int)$t['id'] === $bedId) { $all[] = $d; }
+                if (($t && (int)$t['id'] === $bedId) || (!$t && $bedId === 0)) { $all[] = $d; }
             }
         } else {
             $key = (string)($_GET['key'] ?? '');
@@ -212,6 +212,35 @@ $totals = ['due' => 0.0, 'paid' => 0.0, 'overdue' => 0];
 foreach ($rooms as $room) {
     $beds = rpay_room_beds($conn, (int)$room['id']);
     $occupied = array_values(array_filter($beds, function ($b) { return $b['status'] === 'occupied'; }));
+    // A room paid with one payment for all of it (the payment names no bed, and several beds are occupied) is one row:
+    // the whole room, as the payment is.
+    $roomPays = array_values(array_filter($payments[(int)$room['id']] ?? [], function ($d) use ($inRange) { return $inRange((string)$d['due_date']); }));
+    $wholePays = [];
+    $beddedPays = 0;
+    foreach ($roomPays as $d) {
+        if (rpay_payment_tenant($occupied, (string)($d['title'] ?? ''))) { $beddedPays++; } else { $wholePays[] = $d; }
+    }
+    if (count($occupied) > 1 && $wholePays && !$beddedPays) {
+        $fromC = $days; $toC = 1; $openS = false; $openE = false; $state = 'none';
+        $rank = ['none' => 0, 'paid' => 1, 'soon' => 2, 'part' => 3, 'late' => 4];
+        foreach ($wholePays as $d) {
+            $per = rpay_line_period($d, null, rpay_saved_periods($conn, [(int)$d['id']]));
+            $pf = (string)($per['from'] ?: $d['due_date']); $pt = (string)($per['to'] ?: $lastS);
+            $fromC = min($fromC, $col(max($pf, $firstS))); $toC = max($toC, $col(min($pt, $lastS)));
+            $openS = $openS || $pf < $firstS; $openE = $openE || $pt > $lastS;
+            $amount = (float)($d['amount'] ?? 0); $got = (float)($d['received'] ?? 0);
+            $totals['due'] += $amount; $totals['paid'] += min($got, $amount);
+            if (($d['status'] ?? '') === 'paid') { $st = 'paid'; }
+            elseif ($got > 0) { $st = 'part'; }
+            elseif ((string)$d['due_date'] < $today) { $st = 'late'; $totals['overdue']++; }
+            else { $st = 'soon'; }
+            if ($rank[$st] > $rank[$state]) { $state = $st; }
+        }
+        $lines[] = ['room' => $room, 'bed' => ['id' => 0, 'bed_no' => '', 'rent' => null, 'status' => 'occupied', 'start_date' => null, 'end_date' => null],
+            'occ' => true, 'type' => '', 'name' => $room['name'] . ' · whole room', 'whole' => count($occupied), 'from' => min($fromC, $toC), 'to' => max($fromC, $toC),
+            'open_start' => $openS, 'open_end' => $openE, 'dues' => $wholePays, 'state' => $state];
+        continue;
+    }
     foreach ($beds as $b) {
         $occ = $b['status'] === 'occupied';
         $type = (string)($b['occupant_type'] ?? '');
@@ -360,7 +389,7 @@ $panel = [];
 foreach ($lines as $i => $L) {
     $b = $L['bed'];
     $panel[$i] = [
-        'bed' => 'Bed ' . $b['bed_no'], 'room' => (string)$L['room']['name'], 'occ' => $L['occ'],
+        'bed' => !empty($L['whole']) ? 'Whole room' : 'Bed ' . $b['bed_no'], 'room' => (string)$L['room']['name'], 'occ' => $L['occ'],
         'name' => $L['name'] !== '' ? $L['name'] : ($L['occ'] ? 'Occupied' : 'Vacant'),
         'type' => $L['type'] === 'staff' ? 'Staff' : ($L['type'] === 'outsider' ? 'Outsider' : ''),
         'rent' => $b['rent'] !== null ? rpay_money($b['rent']) : '', 'due' => !empty($b['due_date']) ? rpay_date($b['due_date']) : '',
@@ -503,7 +532,7 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
     };
     $bedTip = function ($L) use ($dueText, $datesOn) {
         $b = $L['bed'];
-        $t = [($L['name'] !== '' ? $L['name'] : 'Occupied') . ($L['type'] === 'staff' ? ' (staff)' : ''), $L['room']['name'] . ' · Bed ' . $b['bed_no']];
+        $t = [($L['name'] !== '' ? $L['name'] : 'Occupied') . ($L['type'] === 'staff' ? ' (staff)' : ''), !empty($L['whole']) ? $L['room']['name'] . ' · one payment for the whole room (' . $L['whole'] . ' beds)' : $L['room']['name'] . ' · Bed ' . $b['bed_no']];
         if ($b['rent'] !== null) { $t[] = 'Rent ' . rpay_money($b['rent']) . ' a month'; }
         if ($datesOn && (!empty($b['start_date']) || !empty($b['end_date']))) { $t[] = 'Stay ' . (!empty($b['start_date']) ? rpay_date($b['start_date']) : '…') . ' – ' . (!empty($b['end_date']) ? rpay_date($b['end_date']) : '…'); }
         foreach ($L['dues'] as $d) { $t[] = $dueText($d); }
@@ -528,7 +557,7 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
       <div class="rc-el rc-room" data-g="<?= h($key) ?>" data-r="1"><?= h($gName) ?> · <?= count($idx) ?> beds</div>
       <?php foreach ($idx as $i): $L = $lines[$i]; $r++;
         $rent = $L['bed']['rent'] !== null ? rpay_money($L['bed']['rent']) : ''; ?>
-        <div class="rc-el rc-name rc-click" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" style="grid-column:1"><?= h($L['room']['name']) ?> · Bed <?= h($L['bed']['bed_no']) ?><small><?= $L['occ'] ? h($L['name'] !== '' ? $L['name'] : 'Occupied') : 'Vacant' ?></small></div>
+        <div class="rc-el rc-name rc-click" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" style="grid-column:1"><?= h($L['room']['name']) ?><?= empty($L['whole']) ? ' · Bed ' . h($L['bed']['bed_no']) : '' ?><small><?= !empty($L['whole']) ? 'Whole room · ' . (int)$L['whole'] . ' beds · one payment' : ($L['occ'] ? h($L['name'] !== '' ? $L['name'] : 'Occupied') : 'Vacant') ?></small></div>
         <?php $cell($i, $key, $r); ?>
         <?php if ($L['from'] !== null): ?>
           <a class="rc-el rc-bar rc-click rc-<?= h($L['state']) ?><?= !empty($L['open_start']) ? ' open-s' : '' ?><?= !empty($L['open_end']) ? ' open-e' : '' ?>" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" data-go="<?= h($bedGo($L)) ?>" data-tip="<?= h($bedTip($L)) ?>"
