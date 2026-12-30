@@ -282,7 +282,7 @@ foreach ($entryDues as $key => $list) {
         if ($to < $from) { $to = $from; }
         $tip = array_filter([(string)($d['title'] ?? '') ?: (string)($d['head']['name'] ?? ''), trim((string)($d['head']['name'] ?? '') . ' · ' . (string)($d['building']['name'] ?? '') . (!empty($d['unit']) ? ' · ' . $d['unit'] : ''), ' ·'),
             $dueText($d), $per['text'] !== '' ? 'Period ' . $per['text'] : '']);
-        $bars[] = ['pay' => ($d['status'] ?? '') === 'paid' ? '' : $rpayBase . '/pay.php?due=' . (int)$d['id'], 'tip' => implode("\n", $tip), 'from' => (int)substr($from, 8, 2), 'to' => (int)substr($to, 8, 2), 'st' => $st, 'amount' => $amount, 'due' => (int)substr((string)$d['due_date'], 8, 2),
+        $bars[] = ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => ($d['status'] ?? '') === 'paid' ? '' : $rpayBase . '/pay.php?due=' . (int)$d['id'], 'tip' => implode("\n", $tip), 'from' => (int)substr($from, 8, 2), 'to' => (int)substr($to, 8, 2), 'st' => $st, 'amount' => $amount, 'due' => (int)substr((string)$d['due_date'], 8, 2),
                    'open_start' => (string)($per['from'] ?: $d['due_date']) < $first->format('Y-m-d'), 'open_end' => (string)($per['to'] ?: '') > $last->format('Y-m-d')];
         if ($rank[$st] > $rank[$state]) { $state = $st; }
     }
@@ -297,7 +297,7 @@ foreach ($entryDues as $key => $list) {
         elseif ((string)$d['due_date'] < $today) { $st = 'late'; }
         else { $st = 'soon'; }
         $tip = array_filter([(string)($d['title'] ?? '') ?: (string)($d['head']['name'] ?? ''), $dueText($d), 'Period ' . $per['text']]);
-        array_unshift($bars, ['pay' => '', 'tip' => implode("\n", $tip), 'from' => 1, 'to' => min($days, (int)substr((string)$per['to'], 8, 2)), 'st' => $st,
+        array_unshift($bars, ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => '', 'tip' => implode("\n", $tip), 'from' => 1, 'to' => min($days, (int)substr((string)$per['to'], 8, 2)), 'st' => $st,
             'amount' => (float)($d['amount'] ?? 0), 'due' => 0, 'carry' => true, 'open_start' => true, 'open_end' => false]);
         if ($rank[$st] > $rank[$state]) { $state = $st; }
     }
@@ -478,6 +478,11 @@ $q = function (array $over) use ($month, $building) {
         if (!$L['dues']) { $t[] = 'No payment this month'; }
         return implode("\n", $t);
     };
+    $bedGo = function ($L) use ($rpayBase, $month) {
+        $pick = null;
+        foreach ($L['dues'] as $d) { if (!$pick || (($d['status'] ?? '') !== 'paid' && ($pick['status'] ?? '') === 'paid')) { $pick = $d; } }
+        return $pick ? $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$pick['id'], 'month' => $month]) : '';
+    };
     $bedBlocks = [];
     foreach ($lines as $i => $L) {
         $gid = (int)($L['room']['group_id'] ?? 0);
@@ -494,7 +499,7 @@ $q = function (array $over) use ($month, $building) {
         <div class="rc-el rc-name rc-click" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" style="grid-column:1"><?= h($L['room']['name']) ?> · Bed <?= h($L['bed']['bed_no']) ?><small><?= $L['occ'] ? h($L['name'] !== '' ? $L['name'] : 'Occupied') : 'Vacant' ?></small></div>
         <?php $cell($i, $key, $r); ?>
         <?php if ($L['from'] !== null): ?>
-          <a class="rc-el rc-bar rc-click rc-<?= h($L['state']) ?><?= !empty($L['open_start']) ? ' open-s' : '' ?><?= !empty($L['open_end']) ? ' open-e' : '' ?>" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" data-tip="<?= h($bedTip($L)) ?>"
+          <a class="rc-el rc-bar rc-click rc-<?= h($L['state']) ?><?= !empty($L['open_start']) ? ' open-s' : '' ?><?= !empty($L['open_end']) ? ' open-e' : '' ?>" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" data-go="<?= h($bedGo($L)) ?>" data-tip="<?= h($bedTip($L)) ?>"
              style="grid-column:<?= $L['from'] + 1 ?> / <?= $L['to'] + 2 ?>"><span><?= h($L['name'] !== '' ? $L['name'] : 'Occupied') ?></span><em><?= h(trim($stateWord[$L['state']] . ' · ' . $rent, ' ·')) ?></em></a>
         <?php endif; ?>
         <?php foreach ($L['dues'] as $d): ?>
@@ -513,7 +518,7 @@ $q = function (array $over) use ($month, $building) {
         <div class="rc-el rc-name rc-click" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= h($it['i']) ?>" style="grid-column:1"><?= h($label) ?><small><?= h(trim(($building ? '' : $it['building'] . ' · ') . $it['head'] . ($it['unit'] !== '' ? ' · ' . $it['unit'] : ''), ' ·')) ?></small></div>
         <?php $cell($it['i'], $key, $r); ?>
         <?php foreach ($it['bars'] as $bar): ?>
-          <a class="rc-el rc-bar rc-click rc-<?= h($bar['st']) ?><?= $bar['open_start'] ? ' open-s' : '' ?><?= $bar['open_end'] ? ' open-e' : '' ?>" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= h($it['i']) ?>" data-tip="<?= h($bar['tip']) ?>"
+          <a class="rc-el rc-bar rc-click rc-<?= h($bar['st']) ?><?= $bar['open_start'] ? ' open-s' : '' ?><?= $bar['open_end'] ? ' open-e' : '' ?>" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= h($it['i']) ?>" data-go="<?= h($bar['go']) ?>" data-tip="<?= h($bar['tip']) ?>"
              style="grid-column:<?= $bar['from'] + 1 ?> / <?= $bar['to'] + 2 ?>"><span><?= h($label) ?></span><em><?= h($stateWord[$bar['st']] . ' · ' . rpay_money($bar['amount'])) ?></em></a>
  <?php if (empty($bar['carry'])): ?><div class="rc-el rc-due" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-tip="<?= h($bar['tip']) ?>" data-pay="<?= h($bar['pay']) ?>" style="grid-column:<?= $bar['due'] + 1 ?>"><?= h(number_format($bar['amount'], 0)) ?></div><?php endif; ?>
         <?php endforeach; ?>
@@ -631,6 +636,8 @@ $q = function (array $over) use ($month, $building) {
   }
   function close() { side.classList.remove('on'); side.setAttribute('aria-hidden', 'true'); document.querySelectorAll('.rc-sel').forEach(function (e) { e.classList.remove('rc-sel'); }); }
   document.addEventListener('click', function (e) {
+    var bar = e.target.closest('.rc-bar[data-go]');
+    if (bar && bar.getAttribute('data-go')) { window.location.href = bar.getAttribute('data-go'); return; }
     var dp = e.target.closest('.rc-due[data-pay]');
     if (dp && dp.getAttribute('data-pay')) { window.location.href = dp.getAttribute('data-pay'); return; }
     var t = e.target.closest('.rc-click');
