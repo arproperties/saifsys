@@ -81,6 +81,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $error = "Template name and content are required";
         }
+    } elseif ($action === 'duplicate' && $templateId) {
+        // A new template made from an existing one: same text, named "Copy of ...", not active and not the default until it is edited.
+        try {
+            $stmt = $conn->prepare("
+                INSERT INTO re_contract_templates
+                    (company_id, template_name, template_type, description, template_content, template_html, template_format, is_active, is_default, created_by)
+                SELECT company_id, LEFT(CONCAT('Copy of ', template_name), 200), template_type, description, template_content, template_html, template_format, 0, 0, ?
+                FROM re_contract_templates WHERE id = ? AND company_id = ?
+            ");
+            $stmt->execute([$userId, $templateId, $currentCompanyId]);
+            $newId = (int)$conn->lastInsertId();
+            if ($newId) {
+                header('Location: lease_templates.php?edit=' . $newId);
+                exit;
+            }
+            $error = "Template not found";
+        } catch (Exception $e) {
+            $error = "Error: " . $e->getMessage();
+        }
     } elseif ($action === 'delete' && $templateId) {
         try {
             $stmt = $conn->prepare("DELETE FROM re_contract_templates WHERE id = ? AND company_id = ?");
@@ -189,9 +208,20 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                                         <td><?= date('Y-m-d', strtotime($tpl['created_at'])) ?></td>
                                         <td>
                                             <div class="btn-group btn-group-sm">
-                                                <a href="?edit=<?= $tpl['id'] ?>" class="btn btn-outline-primary">
+                                                <a href="lease_template_view.php?id=<?= $tpl['id'] ?>" target="_blank" rel="noopener" class="btn btn-outline-secondary" title="View in a new page">
+                                                    <i class="bi bi-eye"></i>
+                                                </a>
+                                                <a href="?edit=<?= $tpl['id'] ?>" target="_blank" rel="noopener" class="btn btn-outline-primary" title="Edit in a new page">
                                                     <i class="bi bi-pencil"></i>
                                                 </a>
+                                                <form method="POST" style="display:inline;" onsubmit="return confirm('Make a new template from this one?');">
+                                                    <?php csrf_field(); ?>
+                                                    <input type="hidden" name="action" value="duplicate">
+                                                    <input type="hidden" name="template_id" value="<?= $tpl['id'] ?>">
+                                                    <button type="submit" class="btn btn-outline-success" title="New template from this one">
+                                                        <i class="bi bi-files"></i>
+                                                    </button>
+                                                </form>
                                                 <form method="POST" style="display:inline;" onsubmit="return confirm('Delete this template?');">
                                                     <?php csrf_field(); ?>
                                                     <input type="hidden" name="action" value="delete">
@@ -287,6 +317,33 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                                         </button>
                                     </div>
                                 </div>
+                                <div class="btn-group btn-group-sm mb-2" id="htmlModeTabs" role="group">
+                                    <button type="button" class="btn btn-primary" data-mode="visual"><i class="bi bi-file-earmark-text"></i> Edit normally</button>
+                                    <button type="button" class="btn btn-outline-secondary" data-mode="code"><i class="bi bi-code-slash"></i> Show code</button>
+                                </div>
+                                <div id="visualWrap">
+                                    <div class="d-flex flex-wrap gap-1 mb-1" id="visualBar">
+                                        <select class="form-select form-select-sm" style="width:auto" data-block title="Style of the paragraph">
+                                            <option value="P">Paragraph</option><option value="H1">Title</option><option value="H2">Heading</option><option value="H3">Sub-heading</option>
+                                        </select>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="bold" title="Bold"><i class="bi bi-type-bold"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="italic" title="Italic"><i class="bi bi-type-italic"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="underline" title="Underline"><i class="bi bi-type-underline"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="justifyLeft" title="Align left"><i class="bi bi-text-left"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="justifyCenter" title="Centre"><i class="bi bi-text-center"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="justifyRight" title="Align right"><i class="bi bi-text-right"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="insertUnorderedList" title="Bullets"><i class="bi bi-list-ul"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="insertOrderedList" title="Numbers"><i class="bi bi-list-ol"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="undo" title="Undo"><i class="bi bi-arrow-counterclockwise"></i></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" data-cmd="redo" title="Redo"><i class="bi bi-arrow-clockwise"></i></button>
+                                    </div>
+                                    <iframe id="visualFrame" sandbox="allow-same-origin" style="width:100%;height:600px;border:1px solid #ced4da;border-radius:6px;background:#fff"></iframe>
+                                    <div class="form-text">Click in the contract and type, like in a document. Placeholders such as {{TENANT_NAME}} are filled in when a contract is made.</div>
+                                </div>
+                                <style>
+                                    #htmlTemplateSection.rc-visual #templateHtml, #htmlTemplateSection.rc-visual .CodeMirror { display: none !important; }
+                                    #htmlTemplateSection:not(.rc-visual) #visualWrap { display: none; }
+                                </style>
                                 <textarea name="template_html" id="templateHtml" rows="25" class="form-control" style="font-family: 'Courier New', monospace; font-size: 13px;" placeholder="Paste your HTML template here. Use placeholders like {{TENANT_NAME}}, {{UNIT_NUMBER}}, {{ANNUAL_RENT}}, etc.&#10;&#10;Example:&#10;&lt;html&gt;&#10;&lt;head&gt;&lt;style&gt;...&lt;/style&gt;&lt;/head&gt;&#10;&lt;body&gt;&#10;  &lt;p&gt;Tenant: {{TENANT_NAME}}&lt;/p&gt;&#10;  &lt;p class=&quot;ar&quot;&gt;المستأجر: {{TENANT_NAME_AR}}&lt;/p&gt;&#10;&lt;/body&gt;&#10;&lt;/html&gt;"><?= $editTemplate ? htmlspecialchars_decode($editTemplate['template_html'] ?? '', ENT_QUOTES | ENT_HTML5) : '' ?></textarea>
                                 <div class="alert alert-info mt-2">
                                     <strong>HTML Template Tips:</strong>
@@ -413,6 +470,72 @@ require_once __DIR__ . '/includes/re_layout_header.php';
         <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/mode/htmlmixed/htmlmixed.min.js"></script>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/mode/css/css.min.js"></script>
         
+        <script>
+        // "Edit normally": the HTML template is shown as the contract reads and edited like a document; "Show code" gives the source.
+        document.addEventListener('DOMContentLoaded', function () {
+            var sec = document.getElementById('htmlTemplateSection'), ta = document.getElementById('templateHtml'), frame = document.getElementById('visualFrame');
+            if (!sec || !ta || !frame) { return; }
+            var fmt = document.getElementById('templateFormat'), mode = 'visual', loaded = false;
+            var blank = '<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body><p><br></p></body></html>';
+            function cm() { return (typeof codeMirrorEditor !== 'undefined' && codeMirrorEditor) ? codeMirrorEditor : null; }
+            function getSrc() { var c = cm(); return c ? c.getValue() : ta.value; }
+            function setSrc(v) { ta.value = v; var c = cm(); if (c) { c.setValue(v); } }
+            function isHtml() { return fmt && fmt.value === 'html'; }
+            function loadVisual() {
+                var d = frame.contentDocument; if (!d) { return; }
+                d.open(); d.write(getSrc().trim() !== '' ? getSrc() : blank); d.close();
+                d.designMode = 'on'; loaded = true;
+            }
+            function readVisual() {
+                var d = frame.contentDocument; if (!d || !loaded || !d.documentElement) { return null; }
+                return '<!DOCTYPE html>\n' + d.documentElement.outerHTML;
+            }
+            function setMode(m) {
+                if (m === 'code') {
+                    var src = mode === 'visual' ? readVisual() : null; if (src) { setSrc(src); }
+                    sec.classList.remove('rc-visual'); mode = 'code';
+                    if (fmt) { fmt.dispatchEvent(new Event('change')); }   // starts the code editor if it is not up yet
+                    setTimeout(function () { if (cm()) { cm().refresh(); } }, 50);
+                } else {
+                    sec.classList.add('rc-visual'); mode = 'visual'; loadVisual();
+                }
+                document.querySelectorAll('#htmlModeTabs button').forEach(function (b) {
+                    var on = b.getAttribute('data-mode') === mode;
+                    b.className = 'btn ' + (on ? (mode === 'visual' ? 'btn-primary' : 'btn-secondary') : 'btn-outline-secondary');
+                });
+            }
+            document.getElementById('htmlModeTabs').addEventListener('click', function (e) { var b = e.target.closest('button'); if (b) { setMode(b.getAttribute('data-mode')); } });
+            var bar = document.getElementById('visualBar');
+            bar.addEventListener('mousedown', function (e) { if (e.target.closest('button')) { e.preventDefault(); } });
+            bar.addEventListener('click', function (e) {
+                var b = e.target.closest('button[data-cmd]'); if (!b) { return; }
+                frame.contentWindow.focus(); frame.contentDocument.execCommand(b.getAttribute('data-cmd'), false, null);
+            });
+            bar.querySelector('[data-block]').addEventListener('change', function () {
+                frame.contentWindow.focus(); frame.contentDocument.execCommand('formatBlock', false, '<' + this.value + '>');
+            });
+            window.rcVisualInsert = function (text) {
+                if (mode !== 'visual' || !loaded || !isHtml()) { return false; }
+                frame.contentWindow.focus(); frame.contentDocument.execCommand('insertText', false, text); return true;
+            };
+            // Save: take what is on the page into the template.
+            ta.form.addEventListener('submit', function () {
+                if (mode === 'visual' && isHtml()) { var src = readVisual(); if (src) { setSrc(src); } }
+            }, true);
+            var modalEl = document.getElementById('templateModal');
+            if (modalEl) {
+                modalEl.addEventListener('shown.bs.modal', function () { sec.classList.add('rc-visual'); mode = 'visual'; if (isHtml()) { loadVisual(); } setMode('visual'); });
+            }
+            if (fmt) { fmt.addEventListener('change', function () {
+                if (!isHtml()) { return; }
+                // A template saved as "Text" that really holds a web page: bring it over so it can be edited normally.
+                var tc = document.getElementById('templateContent');
+                if (getSrc().trim() === '' && tc && /^\s*<(!doctype|html|body|div|table|h1|p)\b/i.test(tc.value)) { setSrc(tc.value); loaded = false; }
+                if (mode === 'visual' && !loaded) { loadVisual(); }
+            }); }
+            sec.classList.add('rc-visual');
+        });
+        </script>
         <script>
             let codeMirrorEditor = null;
             
@@ -607,7 +730,9 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                         btn.addEventListener('click', function() {
                             const placeholder = this.getAttribute('data-placeholder');
                             
-                            if (codeMirrorEditor) {
+                            if (window.rcVisualInsert && window.rcVisualInsert(placeholder)) {
+                                // Inserted into the normal editor
+                            } else if (codeMirrorEditor) {
                                 // Insert into CodeMirror
                                 const doc = codeMirrorEditor.getDoc();
                                 const cursor = doc.getCursor();
@@ -633,14 +758,11 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                 
                 // Insert placeholder button
                 document.getElementById('insertPlaceholderBtn')?.addEventListener('click', function() {
-                    if (tinymceEditor) {
-                        showPlaceholderMenu(tinymceEditor);
-                    }
+                    showPlaceholderMenu(null);
                 });
                 
                 // Preview button functionality
                 const previewBtn = document.getElementById('previewTemplateBtn');
-                const templateContent = document.getElementById('templateContent');
                 const templatePreview = document.getElementById('templatePreview');
                 const previewTab = document.getElementById('preview-tab');
                 
