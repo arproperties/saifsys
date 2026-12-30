@@ -167,6 +167,106 @@ function ars_cal_airbnb_window(PDO $conn, int $companyId, int $unitId, int $exce
 }
 
 /**
+ * The office's own changes to the Upcoming vacancies list: a booking added by hand (shown even when it ends later
+ * than the window) or hidden (an automatic row taken off). Kept in ars_vacancy_pins; the table is made on first use.
+ */
+function ars_vacancy_pins_ensure(PDO $conn): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+    $conn->exec("CREATE TABLE IF NOT EXISTS ars_vacancy_pins (
+        company_id INT NOT NULL,
+        booking_id INT NOT NULL,
+        mode VARCHAR(4) NOT NULL DEFAULT 'add',
+        created_by INT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (company_id, booking_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}
+
+/** @return array<int,string> booking id => 'add' | 'hide' */
+function ars_vacancy_pins(PDO $conn, int $companyId): array
+{
+    ars_vacancy_pins_ensure($conn);
+    $st = $conn->prepare('SELECT booking_id, mode FROM ars_vacancy_pins WHERE company_id = ?');
+    $st->execute([$companyId]);
+    $out = [];
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $out[(int)$r['booking_id']] = (string)$r['mode'];
+    }
+    return $out;
+}
+
+/**
+ * Add a booking's unit to the list ('add'), or take its row off ('remove'). Removing a row that was added by hand
+ * just forgets it; removing an automatic row hides that booking.
+ */
+function ars_vacancy_pin_change(PDO $conn, int $companyId, int $bookingId, string $action, int $userId, string $today): void
+{
+    ars_vacancy_pins_ensure($conn);
+    $chk = $conn->prepare("SELECT COUNT(*) FROM ars_bookings WHERE id = ? AND company_id = ? AND status IN ('confirmed','checked_in')");
+    $chk->execute([$bookingId, $companyId]);
+    if (!(int)$chk->fetchColumn()) {
+        throw new RuntimeException('That booking is not on the list of current or coming stays.');
+    }
+    $cur = ars_vacancy_pins($conn, $companyId)[$bookingId] ?? '';
+    if ($action === 'add') {
+        if ($cur === 'add') {
+            return;
+        }
+        $conn->prepare("REPLACE INTO ars_vacancy_pins (company_id, booking_id, mode, created_by) VALUES (?, ?, 'add', ?)")
+            ->execute([$companyId, $bookingId, $userId ?: null]);
+        return;
+    }
+    if ($cur === 'add') {
+        $conn->prepare('DELETE FROM ars_vacancy_pins WHERE company_id = ? AND booking_id = ?')->execute([$companyId, $bookingId]);
+        return;
+    }
+    $conn->prepare("REPLACE INTO ars_vacancy_pins (company_id, booking_id, mode, created_by) VALUES (?, ?, 'hide', ?)")
+        ->execute([$companyId, $bookingId, $userId ?: null]);
+}
+
+/**
+ * Units that can be added to the list: for each unit, the stay that ends first from today on, left out when it is
+ * already on the list (ids in $onList).
+ *
+ * @param list<int> $onList
+ * @return list<array{id:int,unit_id:int,unit_number:string,guest:string,ends_on:string}>
+ */
+function ars_vacancy_candidates(PDO $conn, int $companyId, string $today, array $onList): array
+{
+    $occEnd = 'COALESCE(b.actual_check_out, b.check_out)';
+    $st = $conn->prepare("
+        SELECT b.id, b.unit_id, {$occEnd} AS ends_on, u.unit_number, g.first_name, g.last_name
+        FROM ars_bookings b
+        JOIN re_units u ON u.id = b.unit_id
+        LEFT JOIN ars_guests g ON g.id = b.guest_id
+        WHERE b.company_id = ? AND b.status IN ('confirmed','checked_in') AND {$occEnd} >= ?
+        ORDER BY {$occEnd}, u.unit_number
+    ");
+    $st->execute([$companyId, $today]);
+    $seen = [];
+    $out = [];
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $uid = (int)$r['unit_id'];
+        if (isset($seen[$uid])) {
+            continue; // only the stay that ends first
+        }
+        $seen[$uid] = true;
+        if (in_array((int)$r['id'], $onList, true)) {
+            continue;
+        }
+        $out[] = ['id' => (int)$r['id'], 'unit_id' => $uid, 'unit_number' => (string)$r['unit_number'],
+            'guest' => trim((string)$r['first_name'] . ' ' . (string)$r['last_name']), 'ends_on' => (string)$r['ends_on']];
+    }
+    usort($out, function ($a, $b) { return strnatcasecmp($a['unit_number'], $b['unit_number']); });
+    return $out;
+}
+
+/**
  * Stays that end within $days days and the next arrival in the same unit, if any.
  *
  * @return list<array<string,mixed>>
@@ -175,6 +275,10 @@ function ars_cal_vacancies(PDO $conn, int $companyId, int $days, string $today):
 {
     $end = date('Y-m-d', strtotime($today . ' +' . max(1, $days) . ' days'));
     $occEnd = 'COALESCE(b.actual_check_out, b.check_out)';
+    $pins = ars_vacancy_pins($conn, $companyId);
+    $added = array_keys(array_filter($pins, function ($m) { return $m === 'add'; }));
+    // The stays ending in the window, plus the ones added by hand (whenever they end).
+    $orAdded = $added ? ' OR b.id IN (' . implode(',', array_map('intval', $added)) . ')' : '';
     $st = $conn->prepare("
         SELECT b.id, b.unit_id, b.booking_number, b.status, {$occEnd} AS ends_on,
                g.first_name, g.last_name, u.unit_number
@@ -182,11 +286,13 @@ function ars_cal_vacancies(PDO $conn, int $companyId, int $days, string $today):
         JOIN re_units u ON u.id = b.unit_id
         LEFT JOIN ars_guests g ON g.id = b.guest_id
         WHERE b.company_id = ? AND b.status IN ('confirmed','checked_in')
-          AND {$occEnd} >= ? AND {$occEnd} <= ?
+          AND (({$occEnd} >= ? AND {$occEnd} <= ?){$orAdded})
         ORDER BY {$occEnd}, u.unit_number
     ");
     $st->execute([$companyId, $today, $end]);
-    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+    $rows = array_values(array_filter($st->fetchAll(PDO::FETCH_ASSOC), function ($r) use ($pins) {
+        return ($pins[(int)$r['id']] ?? '') !== 'hide'; // taken off by the office
+    }));
     if (!$rows) {
         return [];
     }
@@ -206,6 +312,7 @@ function ars_cal_vacancies(PDO $conn, int $companyId, int $days, string $today):
         $r['mail'] = $mail[(int)$r['id']] ?? 'No email sent yet';
         $r['airbnb'] = ars_cal_airbnb_window($conn, $companyId, (int)$r['unit_id'], (int)$r['id'], (string)$r['ends_on']);
         $r['guest'] = trim((string)$r['first_name'] . ' ' . (string)$r['last_name']);
+        $r['pinned'] = ($pins[(int)$r['id']] ?? '') === 'add';
     }
     unset($r);
     return $rows;

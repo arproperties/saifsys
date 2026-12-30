@@ -162,7 +162,7 @@ require __DIR__ . '/includes/rpay_layout_header.php';
   </div>
 </div>
 
-<div class="card card-round border-danger-subtle" style="max-width:680px">
+<div id="delete" class="card card-round border-danger-subtle" style="max-width:680px">
   <div class="card-body">
     <div class="fw-semibold text-danger mb-1">Delete this payment</div>
     <?php if ($received > 0): ?>

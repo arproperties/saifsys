@@ -33,6 +33,12 @@ try {
         echo json_encode(['success' => true, 'choice' => (string)($_POST['choice'] ?? '')]);
         exit;
     }
+    if ($action === 'vac_add' || $action === 'vac_remove') {
+        require_once __DIR__ . '/includes/ars_calendar_info.php';
+        ars_vacancy_pin_change($conn, $arsCompanyId, $bookingId, $action === 'vac_add' ? 'add' : 'remove', (int)current_user_id(), date('Y-m-d'));
+        echo json_encode(['success' => true]);
+        exit;
+    }
     if ($action === 'early_calc') {
         // Read only: what an early check-out on a given day would leave unpaid for the unused nights.
         require_once __DIR__ . '/includes/ars_early_unused.php';
