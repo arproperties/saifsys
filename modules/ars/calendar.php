@@ -155,6 +155,7 @@ $buildingOfUnit = [];
 foreach ($units as $uRow) {
     $buildingOfUnit[(int)$uRow['id']] = (string)($uRow['building_name'] ?? '');
 }
+$vacantNow = ars_cal_vacant_now($conn, $arsCompanyId, $units, $todayStr);
 $vacCount30 = count(array_filter($vacRows, static function ($r) {
     return $r['days_left'] <= 30;
 }));
@@ -452,7 +453,7 @@ $calNavHtml = '<div class="ars-calendar-nav inline-flex flex-wrap items-center g
     . ars_ui_icon_button('chevron-right', 'Next month', ['href' => '?year=' . (int)$nextYear . '&month=' . (int)$nextMonth, 'variant' => 'outline', 'size' => 'sm'])
     . ars_ui_button('Today', ['href' => '?year=' . date('Y') . '&month=' . date('n'), 'variant' => 'primary', 'size' => 'sm', 'icon' => 'calendar'])
     . ($canTag ? '<button type="button" class="abnb-pick-btn" id="abnbTagOpen" aria-haspopup="dialog">Choose units</button>' : '')
-    . '<button type="button" class="abnb-vac-btn" id="abnbVacOpen" aria-haspopup="dialog">Upcoming vacancies <span class="abnb-vac-count">' . (int)$vacCount30 . '</span></button>'
+    . '<button type="button" class="abnb-vac-btn" id="abnbVacOpen" aria-haspopup="dialog">Upcoming vacancies <span class="abnb-vac-count">' . ((int)$vacCount30 + count($vacantNow)) . '</span></button>'
     . ars_ui_button('Blocked', ['href' => 'blocked_dates.php', 'variant' => 'danger-outline', 'size' => 'sm', 'icon' => 'calendar-off'])
     . '</div>';
 
@@ -525,7 +526,7 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
                 </div>
             </div>
             <div class="abnb-vac-body">
-                <?php if (!$vacRows): ?>
+                <?php if (!$vacRows && !$vacantNow): ?>
                     <p class="abnb-vac-empty">No stay ends in the next year.</p>
                 <?php else: ?>
                 <table class="abnb-vac-table">
@@ -580,6 +581,18 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
                             </td>
                         </tr>
                     <?php endforeach; ?>
+                    <?php foreach ($vacantNow as $vn): ?>
+                        <tr data-vacant="1" data-days-left="0">
+                            <td class="abnb-vac-unit"><?= h($vn['unit_number']) ?> <?= $tagIcon((int)$vn['unit_id']) ?><span class="abnb-vac-pin" title="Nobody is staying in this unit today">vacant now</span></td>
+                            <td><?= h($buildingOfUnit[(int)$vn['unit_id']] ?? '') ?></td>
+                            <td>&mdash;</td>
+                            <td>Vacant now<?php if (!empty($vn['since'])): ?> <span class="abnb-vac-left">since <?= h(date('j M Y', strtotime((string)$vn['since']))) ?></span><?php endif; ?></td>
+                            <td class="abnb-vac-renewal"></td>
+                            <td class="abnb-vac-mail"></td>
+                            <td class="abnb-vac-airbnb"><?php if (empty($unitTags[(int)$vn['unit_id']]['airbnb'])): ?><span class="abnb-vac-dash">Not on Airbnb</span><?php else: ?>On Airbnb<?php endif; ?></td>
+                            <td class="abnb-vac-status"><?= !empty($vn['next_arrival']) ? 'Next arrival ' . h(date('j M Y', strtotime((string)$vn['next_arrival']))) : 'No booking ahead' ?></td>
+                        </tr>
+                    <?php endforeach; ?>
                     </tbody>
                 </table>
                 <?php endif; ?>
@@ -598,17 +611,19 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
         var sel = document.getElementById('abnbVacDays');
         try { var saved = parseInt(localStorage.getItem('arsVacDays'), 10); if (saved >= 1 && saved <= 365) { sel.value = saved; } } catch (e) {}
         function apply() {
-            var max = parseInt(sel.value, 10), shown = 0;
+            var max = parseInt(sel.value, 10), shown = 0, vacNow = 0;
             if (!(max >= 1)) { max = 30; }
             if (max > 365) { max = 365; sel.value = 365; }
             try { localStorage.setItem('arsVacDays', String(max)); } catch (e) {}
             vac.querySelectorAll('tbody tr').forEach(function (tr) {
-                var on = tr.hasAttribute('data-pinned') || parseInt(tr.getAttribute('data-days-left'), 10) <= max;
+                var on = tr.hasAttribute('data-pinned') || tr.hasAttribute('data-vacant') || parseInt(tr.getAttribute('data-days-left'), 10) <= max;
                 tr.hidden = !on;
-                if (on) { shown++; }
+                if (on) { shown++; if (tr.hasAttribute('data-vacant')) { vacNow++; } }
             });
-            document.getElementById('abnbVacTotal').textContent = shown + (shown === 1 ? ' unit' : ' units') + ' ending in the next ' + max + ' days';
+            var bc = openBtn.querySelector('.abnb-vac-count'); if (bc) { bc.textContent = shown; }
+            document.getElementById('abnbVacTotal').textContent = shown + (shown === 1 ? ' unit' : ' units') + ': ' + (shown - vacNow) + ' ending in the next ' + max + ' days, ' + vacNow + ' vacant now';
         }
+        apply(); // the number on the button follows the days you chose, even before the popup is opened
         function open() { vac.hidden = false; apply(); }
         if (location.hash === '#vacancies') { history.replaceState(null, '', location.pathname + location.search); open(); }
         function close() { vac.hidden = true; openBtn.focus(); }
@@ -708,6 +723,7 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
             vac.querySelectorAll('tbody tr').forEach(function (tr) {
                 if (tr.hidden) { return; }
                 var c = tr.querySelectorAll('td');
+                if (tr.hasAttribute('data-vacant')) { lines.push('Unit ' + c[0].textContent.replace(/vacant now/i, '').trim() + ' (' + c[1].textContent.trim() + ') - vacant now - ' + c[7].textContent.trim()); return; }
                 var stat = c[7].querySelector('input') ? c[7].querySelector('input').value.trim() : c[7].textContent.trim();
                 lines.push('Unit ' + (c[0].querySelector('a') ? c[0].querySelector('a').textContent.trim() : c[0].textContent.trim()) + ' (' + c[1].textContent.trim() + ') - ' + c[2].textContent.trim()
                     + ' - ends ' + c[3].textContent.replace(/\s+/g, ' ').trim() + ' - ' + (c[4].querySelector('select') ? (c[4].querySelector('select').value ? c[4].querySelector('select').selectedOptions[0].text : 'renewal not chosen') : c[4].textContent.trim())

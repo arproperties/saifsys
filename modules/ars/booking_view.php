@@ -2375,7 +2375,8 @@ echo $arsWsLifecycleHtml;
 
     <?php
     // "How is this calculated?" popup: today's balance and due now in plain steps, and what an early check-out would change.
-    $calcReceived = $tableHasManualTotal ? $tableReceived : $paidOnStay;
+    // (the same figure the summary box below calls $paidOnStay; worked out here because that box comes later in the file)
+    $calcReceived = $tableHasManualTotal ? $tableReceived : round((float)$booking['paid_amount'] - $creditCarried, 2);
     $calcInst = [];
     if ($planSchedule) {
         foreach ($planSchedule['instalments'] as $ci) {
