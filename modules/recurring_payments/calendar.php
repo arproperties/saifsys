@@ -61,8 +61,8 @@ $dueText = function (array $d) use ($today): string {
         $st = 'Paid' . (!empty($d['paid_on']) ? ' ' . rpay_date($d['paid_on']) : '');
     } elseif ($got > 0) {
         $st = 'Part paid, ' . rpay_money($got) . ' received, ' . rpay_money($amount - $got) . ' left';
-    } elseif ((string)$d['due_date'] < $today) {
-        $st = 'Overdue ' . max(1, (int)((strtotime($today) - strtotime((string)$d['due_date'])) / 86400)) . ' days';
+    } elseif ((string)$d['due_date'] <= $today) {
+        $st = (string)$d['due_date'] === $today ? 'Due today' : 'Overdue ' . max(1, (int)((strtotime($today) - strtotime((string)$d['due_date'])) / 86400)) . ' days';
     } else {
         $st = 'Not due yet';
     }
@@ -78,7 +78,7 @@ $payRow = function ($d) use ($rpayBase, $today) {
     $amount = (float)($d['amount'] ?? 0);
     $got = (float)($d['received'] ?? 0);
     $paid = ($d['status'] ?? '') === 'paid';
-    $st = $paid ? 'Paid' : ($got > 0 ? 'Part paid' : ((string)$d['due_date'] < $today ? 'Overdue' : 'Not due yet'));
+    $st = $paid ? 'Paid' : ($got > 0 ? 'Part paid' : ((string)$d['due_date'] <= $today ? ((string)$d['due_date'] === $today ? 'Due today' : 'Overdue') : 'Not due yet'));
     return ['title' => (string)($d['title'] ?? ''), 'date' => rpay_date($d['due_date'] ?? ''), 'amount' => rpay_money($amount),
         'received' => rpay_money($got), 'status' => $st, 'url' => $rpayBase . '/due_detail.php?due=' . (int)$d['id'],
         'by' => $got > 0 ? trim((!empty($d['paid_on']) ? rpay_date($d['paid_on']) : '') . (!empty($d['paid_by']) ? ' · ' . $d['paid_by'] : ''), ' ·') : '',
@@ -137,7 +137,7 @@ if (($_GET['ajax'] ?? '') === 'panel') {
             $occ = array_values(array_filter(rpay_room_beds($conn, $roomId), function ($b) { return $b['status'] === 'occupied'; }));
             foreach ($pays as $d) {
                 $t = rpay_payment_tenant($occ, (string)($d['title'] ?? ''));
-                if ($t && (int)$t['id'] === $bedId) { $all[] = $d; }
+                if (($t && (int)$t['id'] === $bedId) || (!$t && $bedId === 0)) { $all[] = $d; }
             }
         } else {
             $key = (string)($_GET['key'] ?? '');
@@ -212,6 +212,35 @@ $totals = ['due' => 0.0, 'paid' => 0.0, 'overdue' => 0];
 foreach ($rooms as $room) {
     $beds = rpay_room_beds($conn, (int)$room['id']);
     $occupied = array_values(array_filter($beds, function ($b) { return $b['status'] === 'occupied'; }));
+    // A room paid with one payment for all of it (the payment names no bed, and several beds are occupied) is one row:
+    // the whole room, as the payment is.
+    $roomPays = array_values(array_filter($payments[(int)$room['id']] ?? [], function ($d) use ($inRange) { return $inRange((string)$d['due_date']); }));
+    $wholePays = [];
+    $beddedPays = 0;
+    foreach ($roomPays as $d) {
+        if (rpay_payment_tenant($occupied, (string)($d['title'] ?? ''))) { $beddedPays++; } else { $wholePays[] = $d; }
+    }
+    if (count($occupied) > 1 && $wholePays && !$beddedPays) {
+        $fromC = $days; $toC = 1; $openS = false; $openE = false; $state = 'none';
+        $rank = ['none' => 0, 'paid' => 1, 'soon' => 2, 'part' => 3, 'late' => 4];
+        foreach ($wholePays as $d) {
+            $per = rpay_line_period($d, null, rpay_saved_periods($conn, [(int)$d['id']]));
+            $pf = (string)($per['from'] ?: $d['due_date']); $pt = (string)($per['to'] ?: $lastS);
+            $fromC = min($fromC, $col(max($pf, $firstS))); $toC = max($toC, $col(min($pt, $lastS)));
+            $openS = $openS || $pf < $firstS; $openE = $openE || $pt > $lastS;
+            $amount = (float)($d['amount'] ?? 0); $got = (float)($d['received'] ?? 0);
+            $totals['due'] += $amount; $totals['paid'] += min($got, $amount);
+            if (($d['status'] ?? '') === 'paid') { $st = 'paid'; }
+            elseif ($got > 0) { $st = 'part'; }
+            elseif ((string)$d['due_date'] <= $today) { $st = 'late'; $totals['overdue']++; }
+            else { $st = 'soon'; }
+            if ($rank[$st] > $rank[$state]) { $state = $st; }
+        }
+        $lines[] = ['room' => $room, 'bed' => ['id' => 0, 'bed_no' => '', 'rent' => null, 'status' => 'occupied', 'start_date' => null, 'end_date' => null],
+            'occ' => true, 'type' => '', 'name' => $room['name'] . ' · whole room', 'whole' => count($occupied), 'from' => min($fromC, $toC), 'to' => max($fromC, $toC),
+            'open_start' => $openS, 'open_end' => $openE, 'dues' => $wholePays, 'state' => $state];
+        continue;
+    }
     foreach ($beds as $b) {
         $occ = $b['status'] === 'occupied';
         $type = (string)($b['occupant_type'] ?? '');
@@ -246,7 +275,7 @@ foreach ($rooms as $room) {
                 $st = 'paid';
             } elseif ($got > 0) {
                 $st = 'part';
-            } elseif ((string)$d['due_date'] < $today) {
+            } elseif ((string)$d['due_date'] <= $today) {
                 $st = 'late';
                 $totals['overdue']++;
             } else {
@@ -302,7 +331,7 @@ foreach ($entryDues as $key => $list) {
         $totals['paid'] += min($got, $amount);
         if (($d['status'] ?? '') === 'paid') { $st = 'paid'; }
         elseif ($got > 0) { $st = 'part'; }
-        elseif ((string)$d['due_date'] < $today) { $st = 'late'; $totals['overdue']++; }
+        elseif ((string)$d['due_date'] <= $today) { $st = 'late'; $totals['overdue']++; }
         else { $st = 'soon'; }
         $per = rpay_line_period($d, null, $savedP);
         $from = max((string)($per['from'] ?: $d['due_date']), $firstS);
@@ -310,7 +339,7 @@ foreach ($entryDues as $key => $list) {
         if ($to < $from) { $to = $from; }
         $tip = array_filter([(string)($d['title'] ?? '') ?: (string)($d['head']['name'] ?? ''), trim((string)($d['head']['name'] ?? '') . ' · ' . (string)($d['building']['name'] ?? '') . (!empty($d['unit']) ? ' · ' . $d['unit'] : ''), ' ·'),
             $dueText($d), $per['text'] !== '' ? 'Period ' . $per['text'] : '']);
-        $bars[] = ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => ($d['status'] ?? '') === 'paid' ? '' : $rpayBase . '/pay.php?due=' . (int)$d['id'], 'tip' => implode("\n", $tip), 'from' => $col($from), 'to' => $col($to), 'st' => $st, 'amount' => $amount, 'due' => $col((string)$d['due_date']),
+        $bars[] = ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => ($d['status'] ?? '') === 'paid' ? '' : $rpayBase . '/pay.php?due=' . (int)$d['id'], 'tip' => implode("\n", $tip), 'from' => $col($from), 'to' => $col($to), 'st' => $st, 'due_date' => (string)$d['due_date'], 'amount' => $amount, 'due' => $col((string)$d['due_date']),
                    'open_start' => (string)($per['from'] ?: $d['due_date']) < $firstS, 'open_end' => (string)($per['to'] ?: '') > $lastS];
         if ($rank[$st] > $rank[$state]) { $state = $st; }
     }
@@ -322,7 +351,7 @@ foreach ($entryDues as $key => $list) {
         $got = (float)($d['received'] ?? 0);
         if (($d['status'] ?? '') === 'paid') { $st = 'paid'; }
         elseif ($got > 0) { $st = 'part'; }
-        elseif ((string)$d['due_date'] < $today) { $st = 'late'; }
+        elseif ((string)$d['due_date'] <= $today) { $st = 'late'; }
         else { $st = 'soon'; }
         $tip = array_filter([(string)($d['title'] ?? '') ?: (string)($d['head']['name'] ?? ''), $dueText($d), 'Period ' . $per['text']]);
         array_unshift($bars, ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => '', 'tip' => implode("\n", $tip), 'from' => 1, 'to' => $col(min((string)$per['to'], $lastS)), 'st' => $st,
@@ -360,7 +389,7 @@ $panel = [];
 foreach ($lines as $i => $L) {
     $b = $L['bed'];
     $panel[$i] = [
-        'bed' => 'Bed ' . $b['bed_no'], 'room' => (string)$L['room']['name'], 'occ' => $L['occ'],
+        'bed' => !empty($L['whole']) ? 'Whole room' : 'Bed ' . $b['bed_no'], 'room' => (string)$L['room']['name'], 'occ' => $L['occ'],
         'name' => $L['name'] !== '' ? $L['name'] : ($L['occ'] ? 'Occupied' : 'Vacant'),
         'type' => $L['type'] === 'staff' ? 'Staff' : ($L['type'] === 'outsider' ? 'Outsider' : ''),
         'rent' => $b['rent'] !== null ? rpay_money($b['rent']) : '', 'due' => !empty($b['due_date']) ? rpay_date($b['due_date']) : '',
@@ -389,7 +418,7 @@ foreach ($gen as $gname => &$items) {
 }
 unset($items);
 
-$stateWord = ['paid' => 'Paid', 'part' => 'Part paid', 'late' => 'Overdue', 'soon' => 'Pending', 'none' => ''];
+$stateWord = ['paid' => 'Paid', 'part' => 'Part paid', 'late' => 'Due', 'soon' => 'Pending', 'none' => ''];
 $pageTitle = 'Calendar';
 require __DIR__ . '/includes/rpay_layout_header.php';
 $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
@@ -423,14 +452,14 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
   .rc-side h6{ font-size:.75rem; text-transform:uppercase; letter-spacing:.04em; color:#6b7280; margin:18px 0 6px; }
   .rc-pay{ display:block; border:1px solid #e5e7eb; border-radius:10px; padding:8px 10px; margin-bottom:6px; text-decoration:none; color:inherit; font-size:.85rem; }
   .rc-pay:hover{ background:#faf8f3; } .rc-pay b{ float:right; font-variant-numeric:tabular-nums; } .rc-pay small{ color:#6b7280; display:block; }
-  .rc-tag{ font-size:.7rem; border-radius:20px; padding:1px 8px; color:#fff; } .rc-tag.Paid{ background:#0f9d6b; } .rc-tag.Overdue{ background:#c0264a; } .rc-tag.Part{ background:#d99a0b; } .rc-tag.Not{ background:#3b6fd4; }
+  .rc-tag{ font-size:.7rem; border-radius:20px; padding:1px 8px; color:#fff; } .rc-tag.Paid{ background:#0f9d6b; } .rc-tag.Overdue{ background:#c0264a; } .rc-tag.Due{ background:#c0264a; } .rc-tag.Part{ background:#d99a0b; } .rc-tag.Not{ background:#475569; }
   #rcTip{ position:fixed; z-index:1090; display:none; max-width:340px; background:#111827; color:#fff; border-radius:10px; padding:8px 12px; font-size:.8rem; line-height:1.45; white-space:pre-line; pointer-events:none; box-shadow:0 8px 24px rgba(0,0,0,.3); }
   #rcTip::first-line{ font-weight:700; }
   .rc-bar:hover{ color:#fff; filter:brightness(1.08); }
   .rc-bar.open-s{ border-top-left-radius:4px; border-bottom-left-radius:4px; } .rc-bar.open-e{ border-top-right-radius:4px; border-bottom-right-radius:4px; }
   .rc-bar span{ overflow:hidden; text-overflow:ellipsis; } .rc-bar em{ font-style:normal; opacity:.85; font-size:.72rem; }
   .rc-paid{ background:#0f9d6b; } .rc-part{ background:#d99a0b; } .rc-late{ background:#c0264a; }
-  .rc-soon{ background:#3b6fd4; } .rc-none{ background:#8b95a5; }
+  .rc-soon{ background:#475569; } .rc-none{ background:#8b95a5; }
   .rc-due[data-pay]:not([data-pay='']){ cursor:pointer; background:#0f9d6b; color:#fff; border-color:#0f9d6b; }
   .rc-due{ align-self:end; justify-self:center; z-index:2; font-size:.65rem; font-weight:700; padding:0 4px; margin-bottom:1px; border-radius:4px; background:#fff; color:#111; border:1px solid rgba(0,0,0,.25); }
   .rc-key{ display:inline-flex; align-items:center; gap:5px; font-size:.8rem; margin-right:14px; }
@@ -469,7 +498,7 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
   <a class="btn btn-sm btn-light border" href="<?= h($q(['fresh' => 1])) ?>" title="Read everything from Reem again"><i class="bi bi-arrow-clockwise"></i></a>
   <button type="button" class="btn btn-sm btn-light border" id="rcPickBtn"><i class="bi bi-sliders"></i> Show &amp; order</button>
   <div class="ms-auto d-none d-xl-block">
-    <span class="rc-key"><i class="rc-paid"></i>Paid</span><span class="rc-key"><i class="rc-part"></i>Part paid</span><span class="rc-key"><i class="rc-soon"></i>Not due yet</span><span class="rc-key"><i class="rc-late"></i>Overdue</span><span class="rc-key"><i class="rc-none"></i>No payment</span>
+    <span class="rc-key"><i class="rc-paid"></i>Paid</span><span class="rc-key"><i class="rc-part"></i>Part paid</span><span class="rc-key"><i class="rc-soon"></i>Not due yet</span><span class="rc-key"><i class="rc-late"></i>Due / overdue</span><span class="rc-key"><i class="rc-none"></i>No payment</span>
   </div>
   <div class="card card-round p-2" id="rcPick" style="display:none;position:absolute;z-index:1070;width:330px;max-width:92vw;top:100%;right:0;max-height:70vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.2)">
     <div class="small text-muted mb-1">Tick what to show; open a group with the arrow to pick each bed or line. Use the arrows to set the order. Saved on this computer.</div>
@@ -503,7 +532,7 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
     };
     $bedTip = function ($L) use ($dueText, $datesOn) {
         $b = $L['bed'];
-        $t = [($L['name'] !== '' ? $L['name'] : 'Occupied') . ($L['type'] === 'staff' ? ' (staff)' : ''), $L['room']['name'] . ' · Bed ' . $b['bed_no']];
+        $t = [($L['name'] !== '' ? $L['name'] : 'Occupied') . ($L['type'] === 'staff' ? ' (staff)' : ''), !empty($L['whole']) ? $L['room']['name'] . ' · one payment for the whole room (' . $L['whole'] . ' beds)' : $L['room']['name'] . ' · Bed ' . $b['bed_no']];
         if ($b['rent'] !== null) { $t[] = 'Rent ' . rpay_money($b['rent']) . ' a month'; }
         if ($datesOn && (!empty($b['start_date']) || !empty($b['end_date']))) { $t[] = 'Stay ' . (!empty($b['start_date']) ? rpay_date($b['start_date']) : '…') . ' – ' . (!empty($b['end_date']) ? rpay_date($b['end_date']) : '…'); }
         foreach ($L['dues'] as $d) { $t[] = $dueText($d); }
@@ -528,7 +557,7 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
       <div class="rc-el rc-room" data-g="<?= h($key) ?>" data-r="1"><?= h($gName) ?> · <?= count($idx) ?> beds</div>
       <?php foreach ($idx as $i): $L = $lines[$i]; $r++;
         $rent = $L['bed']['rent'] !== null ? rpay_money($L['bed']['rent']) : ''; ?>
-        <div class="rc-el rc-name rc-click" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" style="grid-column:1"><?= h($L['room']['name']) ?> · Bed <?= h($L['bed']['bed_no']) ?><small><?= $L['occ'] ? h($L['name'] !== '' ? $L['name'] : 'Occupied') : 'Vacant' ?></small></div>
+        <div class="rc-el rc-name rc-click" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" style="grid-column:1"><?= h($L['room']['name']) ?><?= empty($L['whole']) ? ' · Bed ' . h($L['bed']['bed_no']) : '' ?><small><?= !empty($L['whole']) ? 'Whole room · ' . (int)$L['whole'] . ' beds · one payment' : ($L['occ'] ? h($L['name'] !== '' ? $L['name'] : 'Occupied') : 'Vacant') ?></small></div>
         <?php $cell($i, $key, $r); ?>
         <?php if ($L['from'] !== null): ?>
           <a class="rc-el rc-bar rc-click rc-<?= h($L['state']) ?><?= !empty($L['open_start']) ? ' open-s' : '' ?><?= !empty($L['open_end']) ? ' open-e' : '' ?>" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" data-go="<?= h($bedGo($L)) ?>" data-tip="<?= h($bedTip($L)) ?>"
@@ -668,11 +697,11 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
   function list(rows, empty) {
     if (!rows.length) return '<div class="text-muted small">' + empty + '</div>';
     return rows.map(function (r) {
-      var late = r.status === 'Overdue';
+      var late = r.status === 'Overdue' || r.status === 'Due today';
       return '<div class="rc-pay"><a href="' + esc(r.url) + '" class="text-decoration-none text-reset d-block"><b>' + esc(r.amount) + '</b>' + esc(r.date) +
         ' <span class="rc-tag ' + esc(r.status.split(' ')[0]) + '">' + esc(r.status) + '</span>' +
         (r.by ? '<small class="text-success"><i class="bi bi-check2-circle"></i> ' + esc(r.by) + '</small>' : '') + (r.account ? '<small><i class="bi bi-wallet2"></i> ' + esc(r.account) + '</small>' : '') + (r.files ? '<small><i class="bi bi-paperclip"></i> Attachments</small>' : '') +
-        '<small>' + esc(r.title) + (r.received !== r.amount && r.status !== 'Not due yet' && r.status !== 'Overdue' ? ' · received ' + esc(r.received) : '') + '</small></a>' +
+        '<small>' + esc(r.title) + (r.received !== r.amount && r.status !== 'Not due yet' && r.status !== 'Overdue' && r.status !== 'Due today' ? ' · received ' + esc(r.received) : '') + '</small></a>' +
         (r.paid ? '' : '<div class="d-flex flex-wrap gap-1 mt-2">' +
           '<a class="btn btn-sm btn-success py-0" href="' + esc(r.pay) + '"><i class="bi bi-cash-coin"></i> Record payment</a>' +
           '<a class="btn btn-sm btn-light border py-0" href="' + esc(r.edit) + '" title="' + (late ? 'Move the due date so it is no longer overdue' : 'Change the due date or amount') + '"><i class="bi bi-calendar-event"></i> ' + (late ? 'Not overdue' : 'Change date') + '</a>' +

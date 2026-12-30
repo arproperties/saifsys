@@ -148,7 +148,14 @@ require __DIR__ . '/includes/rpay_layout_header.php';
 
     <dl class="row mt-3 mb-0">
       <dt class="col-5 col-sm-4 fw-normal text-muted">Due on</dt>
-      <dd class="col-7 col-sm-8"><?= h(rpay_date($due['due_date'] ?? '')) ?></dd>
+      <dd class="col-7 col-sm-8">
+        <?php $dueLate = ($due['status'] ?? '') !== 'paid' && $left > 0 && (string)($due['due_date'] ?? '') !== '' && (string)$due['due_date'] <= date('Y-m-d');
+              $lateDays = $dueLate ? (int)(new DateTime((string)$due['due_date']))->diff(new DateTime('today'))->days : 0; ?>
+        <?php if ($dueLate): ?>
+          <span class="fw-semibold" style="color:#c0264a"><?= h(rpay_date($due['due_date'] ?? '')) ?></span>
+          <span class="badge ms-1" style="background:#c0264a"><?= $lateDays === 0 ? 'due today' : 'overdue ' . $lateDays . ' day' . ($lateDays === 1 ? '' : 's') ?></span>
+        <?php else: ?><?= h(rpay_date($due['due_date'] ?? '')) ?><?php endif; ?>
+      </dd>
 
       <dt class="col-5 col-sm-4 fw-normal text-muted">Amount</dt>
       <dd class="col-7 col-sm-8">
@@ -162,10 +169,29 @@ require __DIR__ . '/includes/rpay_layout_header.php';
         <dt class="col-5 col-sm-4 fw-normal text-muted"><?= h(rpay_period_label($conn, (int)($due['head']['id'] ?? 0))) ?></dt>
         <dd class="col-7 col-sm-8">
           <?= h($period['text']) ?>
+          <?php if (!empty($period['from']) && !empty($period['to'])): $pDays = (int)(new DateTime((string)$period['from']))->diff(new DateTime((string)$period['to']))->format('%r%a') + 1; ?>
+            <span class="text-muted small">· <?= $pDays ?> day<?= $pDays === 1 ? '' : 's' ?></span>
+          <?php endif; ?>
           <a class="small ms-2 text-decoration-none" href="<?= h($selfUrl . '&edit_period=1') ?>" title="Change the period"><i class="bi bi-pencil"></i></a>
         </dd>
+        <?php if (!empty($period['to'])):
+          $lapseIn = (int)(new DateTime('today'))->diff(new DateTime((string)$period['to']))->format('%r%a'); ?>
+          <dt class="col-5 col-sm-4 fw-normal text-muted">Lapses on</dt>
+          <dd class="col-7 col-sm-8">
+            <?= h(rpay_date($period['to'])) ?>
+            <?php if ($lapseIn < 0): ?><span class="badge bg-danger ms-1">lapsed <?= -$lapseIn ?> day<?= $lapseIn === -1 ? '' : 's' ?> ago</span>
+            <?php elseif ($lapseIn === 0): ?><span class="badge bg-warning text-dark ms-1">lapses today</span>
+            <?php else: ?><span class="text-muted small ms-1">· in <?= $lapseIn ?> day<?= $lapseIn === 1 ? '' : 's' ?></span><?php endif; ?>
+          </dd>
+        <?php endif; ?>
       <?php endif; ?>
     </dl>
+    <?php if ($period['edited'] && !$editing): ?>
+      <div class="d-flex flex-wrap gap-2 mt-2">
+        <a class="btn btn-sm btn-light border" href="<?= h($rpayBase . '/due_edit.php?due=' . (int)$dueId) ?>"><i class="bi bi-calendar-event"></i> Set due date</a>
+        <?php if ($left > 0): ?><a class="btn btn-sm btn-success" href="<?= h($rpayBase . '/pay.php?due=' . (int)$dueId) ?>"><i class="bi bi-cash-coin"></i> Collect payment · <?= h(rpay_money($left)) ?></a><?php endif; ?>
+      </div>
+    <?php endif; ?>
 
     <?php if ($editing): ?>
       <form method="post" action="<?= h($selfUrl) ?>" class="d-flex flex-wrap align-items-center gap-2 mt-2">
@@ -174,12 +200,25 @@ require __DIR__ . '/includes/rpay_layout_header.php';
         <input type="date" name="period_from" class="form-control form-control-sm" style="width:auto" value="<?= $period['edited'] ? h($period['from']) : '' ?>" required>
         <span>to</span>
         <input type="date" name="period_to" class="form-control form-control-sm" style="width:auto" value="<?= $period['edited'] ? h($period['to']) : '' ?>" required>
+        <span class="small text-muted" id="pdDays"></span>
         <button class="btn btn-sm btn-success">Save</button>
         <a class="btn btn-sm btn-light border" href="<?= h($selfUrl) ?>">Cancel</a>
         <?php if ($period['edited']): ?>
           <button class="btn btn-sm btn-link p-0 text-decoration-none text-danger" name="action" value="reset_period" formnovalidate>Remove</button>
         <?php endif; ?>
       </form>
+      <script>
+        (function () {
+          var f = document.querySelector('input[name="period_from"]'), t = document.querySelector('input[name="period_to"]'), out = document.getElementById('pdDays');
+          function show() {
+            if (!f.value || !t.value) { out.textContent = ''; return; }
+            var n = Math.round((Date.parse(t.value) - Date.parse(f.value)) / 86400000) + 1;
+            out.textContent = n >= 1 ? n + (n === 1 ? ' day' : ' days') : 'the end is before the start';
+            out.style.color = n >= 1 ? '' : '#c0264a';
+          }
+          f.addEventListener('input', show); t.addEventListener('input', show); show();
+        })();
+      </script>
     <?php elseif (!$period['edited']): ?>
       <a class="btn btn-sm btn-light border mt-2" href="<?= h($selfUrl . '&edit_period=1') ?>"><i class="bi bi-calendar-plus"></i> Add period</a>
     <?php endif; ?>
