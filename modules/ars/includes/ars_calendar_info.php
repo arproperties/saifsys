@@ -317,3 +317,43 @@ function ars_cal_vacancies(PDO $conn, int $companyId, int $days, string $today):
     unset($r);
     return $rows;
 }
+
+/**
+ * Units that are empty today: no confirmed / checked-in stay covers today (a stay ending today is on the ending list).
+ * Each row: unit_id, unit_number, since (the last check-out, or null), next_arrival (the next check-in, or null).
+ *
+ * @param array<int,array<string,mixed>> $units the units the calendar shows
+ */
+function ars_cal_vacant_now(PDO $conn, int $companyId, array $units, string $today): array
+{
+    $ids = array_map('intval', array_column($units, 'id'));
+    if (!$ids) {
+        return [];
+    }
+    $in = implode(',', $ids);
+    $occEnd = 'COALESCE(b.actual_check_out, b.check_out)';
+    $busy = $conn->prepare("
+        SELECT DISTINCT b.unit_id FROM ars_bookings b
+        WHERE b.company_id = ? AND b.unit_id IN ({$in}) AND b.status IN ('confirmed','checked_in')
+          AND b.check_in <= ? AND {$occEnd} >= ?
+    ");
+    $busy->execute([$companyId, $today, $today]);
+    $busyIds = array_map('intval', $busy->fetchAll(PDO::FETCH_COLUMN));
+    $info = $conn->prepare("
+        SELECT MAX(CASE WHEN {$occEnd} < ? THEN {$occEnd} END) AS since, MIN(CASE WHEN b.check_in > ? THEN b.check_in END) AS next_arrival
+        FROM ars_bookings b
+        WHERE b.company_id = ? AND b.unit_id = ? AND b.status IN ('confirmed','checked_in','checked_out')
+    ");
+    $rows = [];
+    foreach ($units as $u) {
+        $uid = (int)$u['id'];
+        if (in_array($uid, $busyIds, true)) {
+            continue;
+        }
+        $info->execute([$today, $today, $companyId, $uid]);
+        $i = $info->fetch(PDO::FETCH_ASSOC) ?: [];
+        $rows[] = ['unit_id' => $uid, 'unit_number' => (string)($u['unit_number'] ?? ''), 'since' => $i['since'] ?? null, 'next_arrival' => $i['next_arrival'] ?? null];
+    }
+    usort($rows, function ($a, $b) { return strnatcasecmp($a['unit_number'], $b['unit_number']); });
+    return $rows;
+}

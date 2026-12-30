@@ -19,6 +19,102 @@ $code = rpay_boot($conn);
 
 $rpayBase = get_application_web_root() . '/modules/recurring_payments';
 
+// Beds of a room that pay together (set by hand from the calendar): bed => group, kept in saifsys.
+function rc_groups_ensure(PDO $conn): void
+{
+    $conn->exec("CREATE TABLE IF NOT EXISTS rpay_bed_pay_groups (
+        bed_id INT NOT NULL PRIMARY KEY,
+        room_id INT NOT NULL,
+        group_key VARCHAR(32) NOT NULL,
+        group_name VARCHAR(80) NOT NULL DEFAULT '',
+        created_by INT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_room (room_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}
+/** room id => group key => ['name' => , 'beds' => [bed ids]] */
+function rc_groups(PDO $conn): array
+{
+    $out = [];
+    try {
+        rc_groups_ensure($conn);
+        foreach ($conn->query('SELECT bed_id, room_id, group_key, group_name FROM rpay_bed_pay_groups ORDER BY room_id, group_key')->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $out[(int)$r['room_id']][$r['group_key']]['name'] = (string)$r['group_name'];
+            $out[(int)$r['room_id']][$r['group_key']]['beds'][] = (int)$r['bed_id'];
+        }
+    } catch (PDOException $e) {
+        error_log('recurrent income: bed groups could not be read: ' . $e->getMessage());
+    }
+    return $out;
+}
+/**
+ * Whose a payment is: ['bed' => id] (one tenant), ['group' => key] (beds that pay together) or null (it names no one).
+ * A bed number in the title wins; then a group's name in the title; a room with one group gives it the payments that name no bed.
+ */
+function rc_assign(array $occupied, array $groups, array $d): ?array
+{
+    $title = (string)($d['title'] ?? '');
+    $memberOf = [];
+    foreach ($groups as $k => $g) { foreach ($g['beds'] as $bid) { $memberOf[$bid] = $k; } }
+    if (!$groups) {
+        $t = rpay_payment_tenant($occupied, $title);
+        return $t ? ['bed' => (int)$t['id']] : null;
+    }
+    if (preg_match('/(?:bed\s*space|partition)\s*#?\s*0*(\d{1,3})/i', $title, $m)) {
+        foreach ($occupied as $t) {
+            if ((int)$t['bed_no'] === (int)$m[1]) { return isset($memberOf[(int)$t['id']]) ? ['group' => $memberOf[(int)$t['id']]] : ['bed' => (int)$t['id']]; }
+        }
+    }
+    foreach ($groups as $k => $g) {
+        if ($g['name'] !== '' && stripos($title, $g['name']) !== false) { return ['group' => $k]; }
+    }
+    return count($groups) === 1 ? ['group' => (string)array_key_first($groups)] : null;
+}
+
+// Group beds that pay together / take them apart (this page's own small table; nothing goes to Reem).
+if (in_array($_GET['ajax'] ?? '', ['savegroup', 'ungroup'], true)) {
+    header('Content-Type: application/json; charset=utf-8');
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_verify(false)) {
+        http_response_code(419);
+        echo json_encode(['error' => 'Please reload the page and try again.']);
+        exit;
+    }
+    try {
+        rc_groups_ensure($conn);
+        $roomId = (int)($_POST['room'] ?? 0);
+        $room = rpay_rooms($conn)[$roomId] ?? null;
+        if (!$room) { throw new RuntimeException('That room could not be found.'); }
+        $uid = (int)(function_exists('current_user_id') ? current_user_id() : 0) ?: null;
+        if ($_GET['ajax'] === 'ungroup') {
+            $key = preg_replace('/[^a-z0-9]/i', '', (string)($_POST['key'] ?? ''));
+            $conn->prepare('DELETE FROM rpay_bed_pay_groups WHERE room_id = ? AND group_key = ?')->execute([$roomId, $key]);
+            echo json_encode(['ok' => true]);
+            exit;
+        }
+        $occIds = [];
+        foreach (rpay_room_beds($conn, $roomId) as $b) { if ($b['status'] === 'occupied') { $occIds[] = (int)$b['id']; } }
+        $beds = array_values(array_unique(array_filter(array_map('intval', (array)($_POST['beds'] ?? [])), function ($id) use ($occIds) { return in_array($id, $occIds, true); })));
+        if (count($beds) < 2) { throw new RuntimeException('Tick at least two occupied beds to pay together.'); }
+        $key = preg_replace('/[^a-z0-9]/i', '', (string)($_POST['key'] ?? ''));
+        if ($key === '') { $key = 'g' . bin2hex(random_bytes(4)); }
+        $name = mb_substr(trim((string)($_POST['name'] ?? '')), 0, 80);
+        $conn->beginTransaction();
+        $conn->prepare('DELETE FROM rpay_bed_pay_groups WHERE room_id = ? AND group_key = ?')->execute([$roomId, $key]);
+        $conn->prepare('DELETE FROM rpay_bed_pay_groups WHERE room_id = ? AND bed_id IN (' . implode(',', $beds) . ')')->execute([$roomId]);
+        $put = $conn->prepare('INSERT INTO rpay_bed_pay_groups (bed_id, room_id, group_key, group_name, created_by) VALUES (?, ?, ?, ?, ?)');
+        foreach ($beds as $bid) { $put->execute([$bid, $roomId, $key, $name, $uid]); }
+        // a group left with a single bed is no group
+        $conn->prepare('DELETE FROM rpay_bed_pay_groups WHERE room_id = ? AND group_key IN (SELECT k FROM (SELECT group_key AS k FROM rpay_bed_pay_groups WHERE room_id = ? GROUP BY group_key HAVING COUNT(*) < 2) x)')->execute([$roomId, $roomId]);
+        $conn->commit();
+        echo json_encode(['ok' => true, 'key' => $key]);
+    } catch (Throwable $e) {
+        if ($conn->inTransaction()) { $conn->rollBack(); }
+        http_response_code(400);
+        echo json_encode(['error' => $e instanceof RuntimeException ? $e->getMessage() : 'Could not save.']);
+    }
+    exit;
+}
+
 // The month shown and the building.
 $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)($_GET['month'] ?? '')) ? (string)$_GET['month'] : date('Y-m');
 $first = DateTime::createFromFormat('!Y-m-d', $month . '-01');
@@ -135,9 +231,14 @@ if (($_GET['ajax'] ?? '') === 'panel') {
             if (!$room) { throw new BinvError('That room could not be found.', 404); }
             $pays = $cacheGet('room' . $roomId, function () use ($conn, $code, $roomId, $room) { return rpay_rooms_payments($conn, $code, [$roomId => $room])[$roomId] ?? []; });
             $occ = array_values(array_filter(rpay_room_beds($conn, $roomId), function ($b) { return $b['status'] === 'occupied'; }));
+            $occIds = array_map('intval', array_column($occ, 'id'));
+            $gNow = [];
+            foreach ((rc_groups($conn)[$roomId] ?? []) as $gk => $g) { $g['beds'] = array_values(array_intersect($g['beds'], $occIds)); if (count($g['beds']) >= 2) { $gNow[$gk] = $g; } }
+            $grpKey = preg_replace('/[^a-z0-9]/i', '', (string)($_GET['group'] ?? ''));
             foreach ($pays as $d) {
-                $t = rpay_payment_tenant($occ, (string)($d['title'] ?? ''));
-                if (($t && (int)$t['id'] === $bedId) || (!$t && $bedId === 0)) { $all[] = $d; }
+                $a = rc_assign($occ, $gNow, $d);
+                if ($grpKey !== '') { if ($a && ($a['group'] ?? '') === $grpKey) { $all[] = $d; } }
+                elseif (($a && ($a['bed'] ?? 0) === $bedId) || (!$a && $bedId === 0)) { $all[] = $d; }
             }
         } else {
             $key = (string)($_GET['key'] ?? '');
@@ -181,7 +282,7 @@ try {
         $byKey[$r['building_id'] . ':' . ($k !== '' ? $k : strtolower((string)$r['name']))] = (int)$r['id'];
     }
     $roomDues = [];
-    foreach ($rangeMonths as $rm) { $roomDues = array_merge($roomDues, $monthDues($rm, 0)); }
+    foreach (array_merge([$prev], $rangeMonths) as $rm) { $roomDues = array_merge($roomDues, $monthDues($rm, 0)); }
     foreach ($roomDues as $d) {
         $id = (int)$d['id'];
         $room = 0;
@@ -207,44 +308,108 @@ try {
 }
 $datesOn = rpay_bed_dates_ready($conn);
 
+// The days a payment covers: its period when it has one, otherwise a month from its due date. And its status word.
+$payPeriod = function (array $d) use ($conn) {
+    $per = rpay_line_period($d, null, rpay_saved_periods($conn, [(int)$d['id']]));
+    $pf = (string)($per['from'] ?: $d['due_date']);
+    $pt = (string)($per['to'] ?: '');
+    if ($pt === '' || $pt < $pf) { $pt = date('Y-m-d', strtotime($pf . ' +1 month -1 day')); }
+    return [$pf, $pt];
+};
+$payState = function (array $d) use ($today) {
+    $got = (float)($d['received'] ?? 0);
+    if (($d['status'] ?? '') === 'paid') { return 'paid'; }
+    if ($got > 0) { return 'part'; }
+    return (string)$d['due_date'] <= $today ? 'late' : 'soon';
+};
 $lines = []; // one per bed: room, bed, who, bar (from, to day numbers) and the payments that fall in the month
 $totals = ['due' => 0.0, 'paid' => 0.0, 'overdue' => 0];
-foreach ($rooms as $room) {
-    $beds = rpay_room_beds($conn, (int)$room['id']);
-    $occupied = array_values(array_filter($beds, function ($b) { return $b['status'] === 'occupied'; }));
-    // A room paid with one payment for all of it (the payment names no bed, and several beds are occupied) is one row:
-    // the whole room, as the payment is.
-    $roomPays = array_values(array_filter($payments[(int)$room['id']] ?? [], function ($d) use ($inRange) { return $inRange((string)$d['due_date']); }));
-    $wholePays = [];
-    $beddedPays = 0;
-    foreach ($roomPays as $d) {
-        if (rpay_payment_tenant($occupied, (string)($d['title'] ?? ''))) { $beddedPays++; } else { $wholePays[] = $d; }
-    }
-    if (count($occupied) > 1 && $wholePays && !$beddedPays) {
-        $fromC = $days; $toC = 1; $openS = false; $openE = false; $state = 'none';
-        $rank = ['none' => 0, 'paid' => 1, 'soon' => 2, 'part' => 3, 'late' => 4];
-        foreach ($wholePays as $d) {
-            $per = rpay_line_period($d, null, rpay_saved_periods($conn, [(int)$d['id']]));
-            $pf = (string)($per['from'] ?: $d['due_date']); $pt = (string)($per['to'] ?: $lastS);
-            $fromC = min($fromC, $col(max($pf, $firstS))); $toC = max($toC, $col(min($pt, $lastS)));
-            $openS = $openS || $pf < $firstS; $openE = $openE || $pt > $lastS;
+$groupsByRoom = rc_groups($conn);
+$rankOf = ['none' => 0, 'paid' => 1, 'soon' => 2, 'part' => 3, 'late' => 4];
+// One row for payments that cover several beds together (a whole room, or a group of beds): its bars are the payments' own days.
+$poolLine = function (array $room, array $pairs, string $rowName, string $rowSub, int $count, string $groupKey, string $groupName, array $members, array $allBeds) use ($col, $firstS, $lastS, $inRange, $payState, $dueText, $rpayBase, $month, &$totals, $rankOf) {
+    $state = 'none'; $wbars = []; $inPays = [];
+    usort($pairs, function ($x, $y) { return strcmp($x['pf'], $y['pf']); });
+    foreach ($pairs as $w) {
+        $d = $w['d']; $st = $payState($d);
+        if ($inRange((string)$d['due_date'])) {
             $amount = (float)($d['amount'] ?? 0); $got = (float)($d['received'] ?? 0);
             $totals['due'] += $amount; $totals['paid'] += min($got, $amount);
-            if (($d['status'] ?? '') === 'paid') { $st = 'paid'; }
-            elseif ($got > 0) { $st = 'part'; }
-            elseif ((string)$d['due_date'] <= $today) { $st = 'late'; $totals['overdue']++; }
-            else { $st = 'soon'; }
-            if ($rank[$st] > $rank[$state]) { $state = $st; }
+            if ($st === 'late') { $totals['overdue']++; }
+            $inPays[] = $d;
         }
-        $lines[] = ['room' => $room, 'bed' => ['id' => 0, 'bed_no' => '', 'rent' => null, 'status' => 'occupied', 'start_date' => null, 'end_date' => null],
-            'occ' => true, 'type' => '', 'name' => $room['name'] . ' · whole room', 'whole' => count($occupied), 'from' => min($fromC, $toC), 'to' => max($fromC, $toC),
-            'open_start' => $openS, 'open_end' => $openE, 'dues' => $wholePays, 'state' => $state];
-        continue;
+        if ($rankOf[$st] > $rankOf[$state]) { $state = $st; }
+        $wbars[] = ['from' => $col(max($w['pf'], $firstS)), 'to' => $col(min($w['pt'], $lastS)), 'st' => $st, 'open_start' => $w['pf'] < $firstS, 'open_end' => $w['pt'] > $lastS,
+            'amount' => (float)($d['amount'] ?? 0), 'tip' => $dueText($d) . "\nCovers " . rpay_date($w['pf']) . ' – ' . rpay_date($w['pt']),
+            'go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month])];
+    }
+    return ['room' => $room, 'bed' => ['id' => 0, 'bed_no' => '', 'rent' => null, 'status' => 'occupied', 'start_date' => null, 'end_date' => null],
+        'occ' => true, 'type' => '', 'name' => $rowName, 'whole' => $count, 'rowname' => $room['name'] . ($groupKey !== '' ? ' · ' . ($groupName !== '' ? $groupName : 'Group') : ''),
+        'rowsub' => $rowSub, 'group_key' => $groupKey, 'group_name' => $groupName, 'members' => $members, 'allbeds' => $allBeds,
+        'from' => null, 'to' => null, 'bars' => $wbars, 'dues' => $inPays, 'state' => $state];
+};
+foreach ($rooms as $room) {
+    $roomId = (int)$room['id'];
+    $beds = rpay_room_beds($conn, $roomId);
+    $occupied = array_values(array_filter($beds, function ($b) { return $b['status'] === 'occupied'; }));
+    $occIds = array_map('intval', array_column($occupied, 'id'));
+    $bedName = function ($b) use ($empNames) {
+        return trim(((string)($b['occupant_type'] ?? '') === 'staff') ? (string)($empNames[(int)$b['employee_id']] ?? '') : (string)$b['occupant']);
+    };
+    // The beds set to pay together (only those still occupied; two at least).
+    $groupsNow = [];
+    foreach (($groupsByRoom[$roomId] ?? []) as $gk => $g) {
+        $g['beds'] = array_values(array_intersect($g['beds'], $occIds));
+        if (count($g['beds']) >= 2) { $groupsNow[$gk] = $g; }
+    }
+    $memberOf = [];
+    foreach ($groupsNow as $gk => $g) { foreach ($g['beds'] as $bid) { $memberOf[$bid] = $gk; } }
+    // Who each payment of the room belongs to: one bed, a group, or nobody (it names no bed).
+    $assignedTo = ['bed' => [], 'group' => [], 'none' => []];
+    foreach ($payments[$roomId] ?? [] as $d) {
+        $a = rc_assign($occupied, $groupsNow, $d);
+        if ($a && isset($a['bed'])) { $assignedTo['bed'][$a['bed']][] = $d; }
+        elseif ($a && isset($a['group'])) { $assignedTo['group'][$a['group']][] = $d; }
+        else { $assignedTo['none'][] = $d; }
+    }
+    $pairsOf = function (array $pays) use ($payPeriod, $lastS, $firstS) {
+        $out = [];
+        foreach ($pays as $d) { [$pf, $pt] = $payPeriod($d); if ($pf <= $lastS && $pt >= $firstS) { $out[] = ['d' => $d, 'pf' => $pf, 'pt' => $pt]; } }
+        return $out;
+    };
+    $beddedPays = 0;
+    foreach ($assignedTo['bed'] as $list) { foreach ($list as $d) { if ($inRange((string)$d['due_date'])) { $beddedPays++; } } }
+
+    $members = function (array $ids) use ($beds, $bedName) {
+        $out = [];
+        foreach ($beds as $b) { if (in_array((int)$b['id'], $ids, true)) { $out[] = ['id' => (int)$b['id'], 'no' => (string)$b['bed_no'], 'name' => $bedName($b)]; } }
+        return $out;
+    };
+    // Every bed of the room (vacant ones too) for the "pay together" list.
+    $allBeds = array_map(function ($b) use ($bedName) {
+        return ['id' => (int)$b['id'], 'no' => (string)$b['bed_no'], 'name' => $bedName($b), 'vac' => $b['status'] !== 'occupied'];
+    }, $beds);
+    if ($groupsNow) {
+        // Each group is one row; the beds outside any group stay one row each (below).
+        foreach ($groupsNow as $gk => $g) {
+            $mem = $members($g['beds']);
+            $names = array_values(array_filter(array_map(function ($m) { return $m['name']; }, $mem)));
+            $sub = count($mem) . ' beds · pay together' . ($names ? ' · ' . implode(', ', array_slice($names, 0, 3)) . (count($names) > 3 ? '…' : '') : '');
+            $lines[] = $poolLine($room, $pairsOf($assignedTo['group'][$gk] ?? []), $room['name'] . ' · ' . ($g['name'] !== '' ? $g['name'] : 'group'), $sub, count($mem), $gk, $g['name'], $mem, $allBeds);
+        }
+    } else {
+        $whole = $pairsOf($assignedTo['none']);
+        if (count($occupied) > 1 && $whole && !$beddedPays) {
+            $mem = $members($occIds);
+            $lines[] = $poolLine($room, $whole, $room['name'] . ' · whole room', 'Whole room · ' . count($occupied) . ' beds · one payment', count($occupied), '', '', $mem, $allBeds);
+            continue;
+        }
     }
     foreach ($beds as $b) {
+        if (isset($memberOf[(int)$b['id']])) { continue; }
         $occ = $b['status'] === 'occupied';
         $type = (string)($b['occupant_type'] ?? '');
-        $name = $occ ? ($type === 'staff' ? (string)($empNames[(int)$b['employee_id']] ?? '') : (string)$b['occupant']) : '';
+        $name = $occ ? $bedName($b) : '';
         $line = ['room' => $room, 'bed' => $b, 'occ' => $occ, 'type' => $type, 'name' => $name, 'from' => null, 'to' => null, 'dues' => []];
         if ($occ) {
             $s = $datesOn && !empty($b['start_date']) ? $b['start_date'] : $firstS;
@@ -255,14 +420,19 @@ foreach ($rooms as $room) {
                 $line['open_start'] = $s < $firstS;
                 $line['open_end'] = $e > $lastS;
             }
-            foreach ($payments[(int)$room['id']] ?? [] as $d) {
-                $t = rpay_payment_tenant($occupied, (string)($d['title'] ?? ''));
-                if ($t && (int)$t['id'] === (int)$b['id']) {
-                    if ($inRange((string)$d['due_date'])) {
-                        $line['dues'][] = $d;
-                    }
-                }
+            foreach ($assignedTo['bed'][(int)$b['id']] ?? [] as $d) {
+                if ($inRange((string)$d['due_date'])) { $line['dues'][] = $d; }
             }
+        }
+        // No payment due in these days: an earlier payment of this bed may still cover them (paid last month = green now).
+        if ($occ && !$line['dues']) {
+            $best = null; $bestPf = '';
+            foreach ($assignedTo['bed'][(int)$b['id']] ?? [] as $d) {
+                if ($inRange((string)$d['due_date'])) { continue; }
+                [$pf, $pt] = $payPeriod($d);
+                if ($pf <= $lastS && $pt >= $firstS && $pf >= $bestPf) { $best = $d; $bestPf = $pf; }
+            }
+            if ($best) { $line['prior'] = $best; }
         }
         // The bar's colour: from its payments this month.
         $state = 'none';
@@ -271,26 +441,17 @@ foreach ($rooms as $room) {
             $got = (float)($d['received'] ?? 0);
             $totals['due'] += $amount;
             $totals['paid'] += min($got, $amount);
-            if (($d['status'] ?? '') === 'paid') {
-                $st = 'paid';
-            } elseif ($got > 0) {
-                $st = 'part';
-            } elseif ((string)$d['due_date'] <= $today) {
-                $st = 'late';
-                $totals['overdue']++;
-            } else {
-                $st = 'soon';
-            }
-            $rank = ['none' => 0, 'paid' => 1, 'soon' => 2, 'part' => 3, 'late' => 4];
-            if ($rank[$st] > $rank[$state]) {
-                $state = $st;
-            }
+            $st = $payState($d);
+            if ($st === 'late') { $totals['overdue']++; }
+            if ($rankOf[$st] > $rankOf[$state]) { $state = $st; }
         }
+        if ($state === 'none' && !empty($line['prior'])) { $state = $payState($line['prior']); }
         $line['state'] = $state;
+        $line['members'] = $members($occIds);   // the beds of the room, for "pay together"
+        $line['allbeds'] = $allBeds;
         $lines[] = $line;
     }
 }
-
 
 // Every other recurring income (DEWA, Car Wash, Security Deposit, ...): one line for each entry, grouped by its income group.
 $gen = [];
@@ -389,7 +550,10 @@ $panel = [];
 foreach ($lines as $i => $L) {
     $b = $L['bed'];
     $panel[$i] = [
-        'bed' => !empty($L['whole']) ? 'Whole room' : 'Bed ' . $b['bed_no'], 'room' => (string)$L['room']['name'], 'occ' => $L['occ'],
+        'bed' => !empty($L['whole']) ? ($L['group_key'] !== '' ? 'Group of ' . $L['whole'] . ' beds' : 'Whole room') : 'Bed ' . $b['bed_no'], 'room' => (string)$L['room']['name'], 'occ' => $L['occ'],
+        'room_id' => (int)$L['room']['id'], 'bed_id' => (int)$b['id'], 'group' => (string)($L['group_key'] ?? ''), 'group_name' => (string)($L['group_name'] ?? ''), 'whole' => !empty($L['whole']),
+        'beds' => $L['allbeds'] ?? [],
+        'in_group' => array_map(function ($m) { return $m['id']; }, ($L['group_key'] ?? '') !== '' ? $L['members'] : []),
         'name' => $L['name'] !== '' ? $L['name'] : ($L['occ'] ? 'Occupied' : 'Vacant'),
         'type' => $L['type'] === 'staff' ? 'Staff' : ($L['type'] === 'outsider' ? 'Outsider' : ''),
         'rent' => $b['rent'] !== null ? rpay_money($b['rent']) : '', 'due' => !empty($b['due_date']) ? rpay_date($b['due_date']) : '',
@@ -397,7 +561,7 @@ foreach ($lines as $i => $L) {
         'note' => (string)($b['note'] ?? ''),
         'url' => $rpayBase . '/index.php?' . http_build_query(array_filter(['month' => $month, 'building' => $building,
             'unit' => (string)($L['dues'][0]['unit'] ?? $L['room']['name'])], function ($v) { return $v !== '' && $v !== 0; })),
-        'lazy' => $L['occ'] ? http_build_query(['ajax' => 'panel', 'type' => 'bed', 'room' => (int)$L['room']['id'], 'bed' => (int)$b['id']]) : '',
+        'lazy' => $L['occ'] ? http_build_query(['ajax' => 'panel', 'type' => 'bed', 'room' => (int)$L['room']['id'], 'bed' => (int)$b['id']] + (($L['group_key'] ?? '') !== '' ? ['group' => $L['group_key']] : [])) : '',
         'upcoming' => [], 'history' => [],
     ];
 }
@@ -532,15 +696,16 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
     };
     $bedTip = function ($L) use ($dueText, $datesOn) {
         $b = $L['bed'];
-        $t = [($L['name'] !== '' ? $L['name'] : 'Occupied') . ($L['type'] === 'staff' ? ' (staff)' : ''), !empty($L['whole']) ? $L['room']['name'] . ' · one payment for the whole room (' . $L['whole'] . ' beds)' : $L['room']['name'] . ' · Bed ' . $b['bed_no']];
+        $t = [($L['name'] !== '' ? $L['name'] : 'Occupied') . ($L['type'] === 'staff' ? ' (staff)' : ''), !empty($L['whole']) ? ($L['group_key'] !== '' ? $L['room']['name'] . ' · ' . $L['whole'] . ' beds paying together' : $L['room']['name'] . ' · one payment for the whole room (' . $L['whole'] . ' beds)') : $L['room']['name'] . ' · Bed ' . $b['bed_no']];
         if ($b['rent'] !== null) { $t[] = 'Rent ' . rpay_money($b['rent']) . ' a month'; }
         if ($datesOn && (!empty($b['start_date']) || !empty($b['end_date']))) { $t[] = 'Stay ' . (!empty($b['start_date']) ? rpay_date($b['start_date']) : '…') . ' – ' . (!empty($b['end_date']) ? rpay_date($b['end_date']) : '…'); }
         foreach ($L['dues'] as $d) { $t[] = $dueText($d); }
-        if (!$L['dues']) { $t[] = 'No payment this month'; }
+        if (!$L['dues'] && !empty($L['prior'])) { $t[] = 'Earlier payment still covering these days:'; $t[] = $dueText($L['prior']); }
+        elseif (!$L['dues']) { $t[] = 'No payment this month'; }
         return implode("\n", $t);
     };
     $bedGo = function ($L) use ($rpayBase, $month) {
-        $pick = null;
+        $pick = !empty($L['prior']) && !$L['dues'] ? $L['prior'] : null;
         foreach ($L['dues'] as $d) { if (!$pick || (($d['status'] ?? '') !== 'paid' && ($pick['status'] ?? '') === 'paid')) { $pick = $d; } }
         return $pick ? $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$pick['id'], 'month' => $month]) : '';
     };
@@ -557,8 +722,12 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
       <div class="rc-el rc-room" data-g="<?= h($key) ?>" data-r="1"><?= h($gName) ?> · <?= count($idx) ?> beds</div>
       <?php foreach ($idx as $i): $L = $lines[$i]; $r++;
         $rent = $L['bed']['rent'] !== null ? rpay_money($L['bed']['rent']) : ''; ?>
-        <div class="rc-el rc-name rc-click" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" style="grid-column:1"><?= h($L['room']['name']) ?><?= empty($L['whole']) ? ' · Bed ' . h($L['bed']['bed_no']) : '' ?><small><?= !empty($L['whole']) ? 'Whole room · ' . (int)$L['whole'] . ' beds · one payment' : ($L['occ'] ? h($L['name'] !== '' ? $L['name'] : 'Occupied') : 'Vacant') ?></small></div>
+        <div class="rc-el rc-name rc-click" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" style="grid-column:1"><?= h($L['rowname'] ?? ($L['room']['name'] . ' · Bed ' . $L['bed']['bed_no'])) ?><small><?= isset($L['rowsub']) ? h($L['rowsub']) : ($L['occ'] ? h($L['name'] !== '' ? $L['name'] : 'Occupied') : 'Vacant') ?></small></div>
         <?php $cell($i, $key, $r); ?>
+        <?php foreach ($L['bars'] ?? [] as $wb): ?>
+          <a class="rc-el rc-bar rc-click rc-<?= h($wb['st']) ?><?= $wb['open_start'] ? ' open-s' : '' ?><?= $wb['open_end'] ? ' open-e' : '' ?>" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" data-go="<?= h($wb['go']) ?>" data-tip="<?= h($wb['tip']) ?>"
+             style="grid-column:<?= $wb['from'] + 1 ?> / <?= $wb['to'] + 2 ?>"><span><?= h($L['room']['name']) ?> · whole room</span><em><?= h($stateWord[$wb['st']] . ' · ' . rpay_money($wb['amount'])) ?></em></a>
+        <?php endforeach; ?>
         <?php if ($L['from'] !== null): ?>
           <a class="rc-el rc-bar rc-click rc-<?= h($L['state']) ?><?= !empty($L['open_start']) ? ' open-s' : '' ?><?= !empty($L['open_end']) ? ' open-e' : '' ?>" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-i="<?= $i ?>" data-go="<?= h($bedGo($L)) ?>" data-tip="<?= h($bedTip($L)) ?>"
              style="grid-column:<?= $L['from'] + 1 ?> / <?= $L['to'] + 2 ?>"><span><?= h($L['name'] !== '' ? $L['name'] : 'Occupied') ?></span><em><?= h(trim($stateWord[$L['state']] . ' · ' . $rent, ' ·')) ?></em></a>
@@ -693,7 +862,7 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
   });
   var data = <?= json_encode($panel, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
   var side = document.getElementById('rcSide');
-  function esc(t) { var d = document.createElement('div'); d.textContent = t == null ? '' : t; return d.innerHTML; }
+  function esc(t) { var d = document.createElement('div'); d.textContent = t == null ? '' : t; return d.innerHTML.replace(/"/g, '&quot;'); }
   function list(rows, empty) {
     if (!rows.length) return '<div class="text-muted small">' + empty + '</div>';
     return rows.map(function (r) {
@@ -707,6 +876,39 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
           '<a class="btn btn-sm btn-light border py-0" href="' + esc(r.edit) + '" title="' + (late ? 'Move the due date so it is no longer overdue' : 'Change the due date or amount') + '"><i class="bi bi-calendar-event"></i> ' + (late ? 'Not overdue' : 'Change date') + '</a>' +
           '<a class="btn btn-sm btn-outline-danger py-0" href="' + esc(r.edit) + '#delete" title="Delete this payment line"><i class="bi bi-x-circle"></i> Cancel</a></div>') + '</div>';
     }).join('');
+  }
+  var CSRF = <?= json_encode(csrf_token()) ?>;
+  // "Pay together": tick the beds of the room that pay one payment together, and save.
+  function groupBox(p) {
+    if (!p.room_id || !p.beds || p.beds.length < 2) return '';
+    var nOcc = p.beds.filter(function (b) { return !b.vac; }).length;
+    var inG = p.in_group || [];
+    var rows = p.beds.map(function (b) {
+      var on = inG.indexOf(b.id) > -1 || (!inG.length && !p.whole && b.id === p.bed_id);
+      return '<label class="d-flex align-items-center gap-2 small py-0' + (b.vac ? ' text-muted' : '') + '"><input type="checkbox" class="form-check-input mt-0 rc-gb" value="' + b.id + '"' + (on ? ' checked' : '') + (b.vac ? ' disabled' : '') + '> Bed ' + esc(b.no) + (b.vac ? ' · vacant' : (b.name ? ' · ' + esc(b.name) : '')) + '</label>';
+    }).join('');
+    return '<div class="border rounded p-2 mt-3"><div class="fw-semibold small"><i class="bi bi-people"></i> Pay together</div>' +
+      '<div class="small text-muted mb-1">Tick the beds that pay one payment together. The others stay one row each. ' + (nOcc < p.beds.length ? 'Vacant beds cannot be grouped: mark the bed as occupied (with its tenant) on the room page first.' : '') + '</div>' + rows +
+      '<input type="text" class="form-control form-control-sm mt-2" id="rcGName" maxlength="80" placeholder="Group name (optional)" value="' + esc(p.group_name || '') + '">' +
+      '<div class="d-flex gap-2 mt-2"><button type="button" class="btn btn-sm btn-primary" id="rcGSave">Save group</button>' +
+      (p.group ? '<button type="button" class="btn btn-sm btn-outline-danger" id="rcGDel">Take apart</button>' : '') + '</div><div class="small mt-1" id="rcGMsg"></div></div>';
+  }
+  function wireGroup(p) {
+    var save = document.getElementById('rcGSave'), del = document.getElementById('rcGDel'), msg = document.getElementById('rcGMsg');
+    function send(action, fd) {
+      fd.append('_csrf', CSRF); fd.append('room', p.room_id); fd.append('key', p.group || '');
+      msg.textContent = 'Saving…';
+      fetch('?ajax=' + action, {method: 'POST', body: fd, credentials: 'same-origin'}).then(function (r) { return r.json(); })
+        .then(function (j) { if (j.ok) { location.reload(); } else { msg.textContent = j.error || 'Could not save.'; msg.style.color = '#c0264a'; } })
+        .catch(function () { msg.textContent = 'Could not save.'; msg.style.color = '#c0264a'; });
+    }
+    if (save) save.onclick = function () {
+      var fd = new FormData();
+      document.querySelectorAll('.rc-gb:checked').forEach(function (c) { fd.append('beds[]', c.value); });
+      fd.append('name', document.getElementById('rcGName').value);
+      send('savegroup', fd);
+    };
+    if (del) del.onclick = function () { if (confirm('Take this group apart? Each bed goes back to its own row.')) { send('ungroup', new FormData()); } };
   }
   function open(i) {
     var p = data[i]; if (!p) return;
@@ -727,11 +929,13 @@ $q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
       (p.upcoming.length ? '<a class="btn btn-success w-100 mt-3" href="' + esc(p.upcoming[0].pay) + '"><i class="bi bi-cash-coin"></i> Record payment · ' + esc(p.upcoming[0].amount) + ' due ' + esc(p.upcoming[0].date) + '</a>' : '') +
       '<div class="mt-3">' + (facts || '<div class="text-muted small">No details yet.</div>') + '</div>' +
       (wait ? '<div class="text-muted small mt-4"><span class="spinner-border spinner-border-sm"></span> Loading the payments…</div>' : p.loaded === 'error' ? '<div class="alert alert-warning mt-3 small">' + esc(p.err) + '</div>' : '<h6>Upcoming and unpaid</h6>' + list(p.upcoming, p.occ ? 'Nothing is waiting to be paid.' : 'Vacant.') + '<h6>Payment history</h6>' + list(p.history, 'No payment received yet.')) +
+      groupBox(p) +
       '<a class="btn btn-sm btn-light border mt-3" href="' + esc(p.url) + '"><i class="bi bi-cash-coin"></i> See in Payments</a></div>';
     side.classList.add('on'); side.setAttribute('aria-hidden', 'false');
     document.querySelectorAll('.rc-sel').forEach(function (e) { e.classList.remove('rc-sel'); });
     document.querySelectorAll('.rc-name[data-i="' + i + '"]').forEach(function (e) { e.classList.add('rc-sel'); });
     document.getElementById('rcClose').onclick = close;
+    wireGroup(p);
   }
   function close() { side.classList.remove('on'); side.setAttribute('aria-hidden', 'true'); document.querySelectorAll('.rc-sel').forEach(function (e) { e.classList.remove('rc-sel'); }); }
   document.addEventListener('click', function (e) {
