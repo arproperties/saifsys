@@ -145,7 +145,8 @@ $tagIcon = static function (int $unitId, string $cls = '') use ($unitTags): stri
     return $h;
 };
 // Units that become vacant in the next 60 days (the window is picked in the modal).
-$vacRows = ars_cal_vacancies($conn, $arsCompanyId, 60, $todayStr);
+$vacRows = ars_cal_vacancies($conn, $arsCompanyId, 365, $todayStr);
+$vacCandidates = ars_vacancy_candidates($conn, $arsCompanyId, $todayStr, array_map('intval', array_column($vacRows, 'id')));
 $vacStatus = ars_booking_status_map($conn, $arsCompanyId, array_column($vacRows, 'id'));
 $vacChoice = ars_booking_choice_map($conn, $arsCompanyId, array_column($vacRows, 'id'));
 $vacFiles = ars_bsf_map($conn, $arsCompanyId, array_column($vacRows, 'id'));
@@ -506,19 +507,26 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
             <div class="abnb-vac-head">
                 <h2 id="abnbVacTitle">Upcoming vacancies</h2>
                 <div class="abnb-vac-tools">
-                    <label>Next
-                        <select id="abnbVacDays">
-                            <option value="14">14 days</option>
-                            <option value="30" selected>30 days</option>
-                            <option value="60">60 days</option>
+                    <?php if ($canStatusEdit): ?>
+                    <label class="abnb-vac-addbox">Add unit
+                        <select id="abnbVacAddSel">
+                            <option value="">Choose a unit...</option>
+                            <?php foreach ($vacCandidates as $c): ?>
+                            <option value="<?= (int)$c['id'] ?>"><?= h($c['unit_number']) ?> · <?= h($buildingOfUnit[(int)$c['unit_id']] ?? '') ?> · ends <?= h(date('j M Y', strtotime($c['ends_on']))) ?></option>
+                            <?php endforeach; ?>
                         </select>
+                        <button type="button" class="abnb-vac-copy" id="abnbVacAddBtn">Add</button>
+                    </label>
+                    <?php endif; ?>
+                    <label>Next
+                        <input type="number" id="abnbVacDays" min="1" max="365" value="30" class="abnb-vac-daysin" title="Type the number of days. It is remembered on this computer." inputmode="numeric"> days
                     </label>
                     <button type="button" class="abnb-vac-x" data-vac-close aria-label="Close">&times;</button>
                 </div>
             </div>
             <div class="abnb-vac-body">
                 <?php if (!$vacRows): ?>
-                    <p class="abnb-vac-empty">No stay ends in the next 60 days.</p>
+                    <p class="abnb-vac-empty">No stay ends in the next year.</p>
                 <?php else: ?>
                 <table class="abnb-vac-table">
                     <thead><tr><th>Unit</th><th>Building</th><th>Guest</th><th>Ends</th><th>Renewal</th><th>Latest from mail</th><th>Airbnb</th><th>Status</th></tr></thead>
@@ -526,8 +534,10 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
                     <?php foreach ($vacRows as $v):
                         $stNote = $vacStatus[(int)$v['id']] ?? '';
                     ?>
-                        <tr data-days-left="<?= (int)$v['days_left'] ?>">
-                            <td class="abnb-vac-unit"><a href="booking_view.php?id=<?= (int)$v['id'] ?>" title="Open the booking"><?= h($v['unit_number']) ?></a> <?= $tagIcon((int)$v['unit_id']) ?></td>
+                        <tr data-days-left="<?= (int)$v['days_left'] ?>" data-booking-row="<?= (int)$v['id'] ?>"<?= !empty($v['pinned']) ? ' data-pinned="1"' : '' ?>>
+                            <td class="abnb-vac-unit"><a href="booking_view.php?id=<?= (int)$v['id'] ?>" title="Open the booking"><?= h($v['unit_number']) ?></a> <?= $tagIcon((int)$v['unit_id']) ?>
+                                <?php if (!empty($v['pinned'])): ?><span class="abnb-vac-pin" title="Added by hand">added</span><?php endif; ?>
+                                <?php if ($canStatusEdit): ?><button type="button" class="abnb-vac-rm" data-booking="<?= (int)$v['id'] ?>" title="Take this unit off the list" aria-label="Remove unit <?= h($v['unit_number']) ?> from the list">&times;</button><?php endif; ?></td>
                             <td><?= h($buildingOfUnit[(int)$v['unit_id']] ?? '') ?></td>
                             <td><?= h($v['guest'] !== '' ? $v['guest'] : 'Guest') ?></td>
                             <td><?= h(date('j M Y', strtotime((string)$v['ends_on']))) ?>
@@ -586,21 +596,27 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
         var openBtn = document.getElementById('abnbVacOpen');
         if (!vac || !openBtn) { return; }
         var sel = document.getElementById('abnbVacDays');
+        try { var saved = parseInt(localStorage.getItem('arsVacDays'), 10); if (saved >= 1 && saved <= 365) { sel.value = saved; } } catch (e) {}
         function apply() {
             var max = parseInt(sel.value, 10), shown = 0;
+            if (!(max >= 1)) { max = 30; }
+            if (max > 365) { max = 365; sel.value = 365; }
+            try { localStorage.setItem('arsVacDays', String(max)); } catch (e) {}
             vac.querySelectorAll('tbody tr').forEach(function (tr) {
-                var on = parseInt(tr.getAttribute('data-days-left'), 10) <= max;
+                var on = tr.hasAttribute('data-pinned') || parseInt(tr.getAttribute('data-days-left'), 10) <= max;
                 tr.hidden = !on;
                 if (on) { shown++; }
             });
             document.getElementById('abnbVacTotal').textContent = shown + (shown === 1 ? ' unit' : ' units') + ' ending in the next ' + max + ' days';
         }
         function open() { vac.hidden = false; apply(); }
+        if (location.hash === '#vacancies') { history.replaceState(null, '', location.pathname + location.search); open(); }
         function close() { vac.hidden = true; openBtn.focus(); }
         openBtn.addEventListener('click', open);
         vac.querySelectorAll('[data-vac-close]').forEach(function (el) { el.addEventListener('click', close); });
         document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !vac.hidden) { close(); } });
         sel.addEventListener('change', apply);
+        sel.addEventListener('input', apply);
         function post(fields, file) {
             var fd = new FormData();
             fd.append('_csrf', window.ARS_CSRF || '');
@@ -608,6 +624,24 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
             if (file) { fd.append('file', file); }
             return fetch('ajax_booking_status.php', { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (r) { return r.json(); });
         }
+        // Add a unit to the list, or take one off. The page reloads with the list open again.
+        function reopen() { location.hash = 'vacancies'; location.reload(); }
+        var addBtn = document.getElementById('abnbVacAddBtn');
+        if (addBtn) {
+            addBtn.addEventListener('click', function () {
+                var id = document.getElementById('abnbVacAddSel').value;
+                if (!id) { alert('Choose a unit first.'); return; }
+                post({ action: 'vac_add', booking_id: id }).then(function (d) { if (d.success) { reopen(); } else { alert(d.error || 'Not added'); } });
+            });
+        }
+        vac.querySelectorAll('.abnb-vac-rm').forEach(function (b) {
+            b.addEventListener('click', function () {
+                if (!confirm('Take this unit off the list?')) { return; }
+                post({ action: 'vac_remove', booking_id: b.getAttribute('data-booking') }).then(function (d) {
+                    if (d.success) { b.closest('tr').remove(); apply(); } else { alert(d.error || 'Not removed'); }
+                });
+            });
+        });
         // Renewal column: the office's decision, saved when changed.
         vac.querySelectorAll('.abnb-vac-choice').forEach(function (sel) {
             sel.addEventListener('change', function () {
@@ -675,7 +709,7 @@ $halfColsStyle = 'grid-template-columns: repeat(' . (2 * $daysInMonth) . ', minm
                 if (tr.hidden) { return; }
                 var c = tr.querySelectorAll('td');
                 var stat = c[7].querySelector('input') ? c[7].querySelector('input').value.trim() : c[7].textContent.trim();
-                lines.push('Unit ' + c[0].textContent.trim() + ' (' + c[1].textContent.trim() + ') - ' + c[2].textContent.trim()
+                lines.push('Unit ' + (c[0].querySelector('a') ? c[0].querySelector('a').textContent.trim() : c[0].textContent.trim()) + ' (' + c[1].textContent.trim() + ') - ' + c[2].textContent.trim()
                     + ' - ends ' + c[3].textContent.replace(/\s+/g, ' ').trim() + ' - ' + (c[4].querySelector('select') ? (c[4].querySelector('select').value ? c[4].querySelector('select').selectedOptions[0].text : 'renewal not chosen') : c[4].textContent.trim())
                     + (c[5].textContent.trim() ? ' - mail: ' + c[5].textContent.trim() : '') + (c[6].textContent.replace(/\s+/g, ' ').trim() && c[6].textContent.indexOf('Not on Airbnb') === -1 ? ' - Airbnb: ' + c[6].textContent.replace(/\s+/g, ' ').trim() : '') + (stat ? ' - status: ' + stat : ''));
             });

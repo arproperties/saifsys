@@ -616,3 +616,11 @@
 /* ---- Part-paid dot: the payment that is due is partly paid; the dot sits on the last day paid. Details on hover. ---- */
 #ars-app .abnb-paid-dot { position: absolute; top: 50%; transform: translate(-50%, -50%); z-index: 2; width: 18px; height: 18px; border-radius: 50%; background: #16a34a; color: #fff; font-size: 0.65rem; font-weight: 800; line-height: 18px; text-align: center; text-shadow: none; box-shadow: 0 0 0 2px #fff, 0 1px 3px rgba(0, 0, 0, 0.35); cursor: help; }
 #ars-app .abnb-paid-dot-legend { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px rgba(26, 26, 26, 0.25); margin: 0 0.15rem; vertical-align: -2px; }
+
+/* Upcoming vacancies: add a unit, take one off, type the days */
+.abnb-vac-addbox{display:inline-flex;align-items:center;gap:6px;margin-right:14px}
+.abnb-vac-addbox select{max-width:230px}
+.abnb-vac-rm{border:0;background:transparent;color:#9aa0a6;font-size:18px;line-height:1;cursor:pointer;padding:0 4px;vertical-align:middle}
+.abnb-vac-rm:hover{color:#c0264a}
+.abnb-vac-pin{font-size:10px;text-transform:uppercase;letter-spacing:.04em;background:#eef3ff;color:#3b6fd4;border-radius:10px;padding:1px 6px;margin-left:4px}
+.abnb-vac-daysin{width:64px;text-align:center;border:1px solid #d5dbe3;border-radius:8px;padding:4px 6px}
