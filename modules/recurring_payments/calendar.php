@@ -22,10 +22,36 @@ $rpayBase = get_application_web_root() . '/modules/recurring_payments';
 // The month shown and the building.
 $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)($_GET['month'] ?? '')) ? (string)$_GET['month'] : date('Y-m');
 $first = DateTime::createFromFormat('!Y-m-d', $month . '-01');
-$days = (int)$first->format('t');
-$last = DateTime::createFromFormat('!Y-m-d', $month . '-' . $days);
+$last = DateTime::createFromFormat('!Y-m-d', $month . '-' . $first->format('t'));
+// Or any From / To dates (up to about 3 months).
+$rangeOn = false;
+$fromQ = DateTime::createFromFormat('!Y-m-d', (string)($_GET['from'] ?? ''));
+$toQ = DateTime::createFromFormat('!Y-m-d', (string)($_GET['to'] ?? ''));
+if ($fromQ && $toQ && $toQ >= $fromQ) {
+    $rangeOn = true;
+    $first = $fromQ;
+    $last = min($toQ, (clone $fromQ)->modify('+92 days'));
+    $month = $first->format('Y-m');
+}
+$days = (int)$first->diff($last)->days + 1;
+$firstS = $first->format('Y-m-d');
+$lastS = $last->format('Y-m-d');
 $prev = (clone $first)->modify('-1 month')->format('Y-m');
 $next = (clone $first)->modify('+1 month')->format('Y-m');
+// Previous / next of a custom range: the same number of days either side.
+$prevRange = ['from' => (clone $first)->modify('-' . $days . ' days')->format('Y-m-d'), 'to' => (clone $first)->modify('-1 day')->format('Y-m-d')];
+$nextRange = ['from' => (clone $last)->modify('+1 day')->format('Y-m-d'), 'to' => (clone $last)->modify('+' . $days . ' days')->format('Y-m-d')];
+// The months the range touches, and the one before (its last payments run into the range).
+$rangeMonths = [];
+for ($mm = new DateTime($first->format('Y-m-01')); $mm <= $last; $mm->modify('+1 month')) { $rangeMonths[] = $mm->format('Y-m'); }
+// The column (1..days) of a date, kept inside the range.
+$col = function (string $ymd) use ($first, $days) {
+    $dt = DateTime::createFromFormat('!Y-m-d', substr($ymd, 0, 10));
+    if (!$dt) { return 1; }
+    $n = (int)$first->diff($dt)->format('%r%a') + 1;
+    return max(1, min($days, $n));
+};
+$inRange = function (string $ymd) use ($firstS, $lastS) { $y = substr($ymd, 0, 10); return $y >= $firstS && $y <= $lastS; };
 $today = date('Y-m-d');
 // One payment as a line of words for the hover box.
 $dueText = function (array $d) use ($today): string {
@@ -154,7 +180,9 @@ try {
         $k = rpay_room_key((string)$r['name']);
         $byKey[$r['building_id'] . ':' . ($k !== '' ? $k : strtolower((string)$r['name']))] = (int)$r['id'];
     }
-    foreach ($monthDues($month, 0) as $d) {
+    $roomDues = [];
+    foreach ($rangeMonths as $rm) { $roomDues = array_merge($roomDues, $monthDues($rm, 0)); }
+    foreach ($roomDues as $d) {
         $id = (int)$d['id'];
         $room = 0;
         if (isset($moves[$id]) && isset($allRooms[$moves[$id]])) {
@@ -190,18 +218,18 @@ foreach ($rooms as $room) {
         $name = $occ ? ($type === 'staff' ? (string)($empNames[(int)$b['employee_id']] ?? '') : (string)$b['occupant']) : '';
         $line = ['room' => $room, 'bed' => $b, 'occ' => $occ, 'type' => $type, 'name' => $name, 'from' => null, 'to' => null, 'dues' => []];
         if ($occ) {
-            $s = $datesOn && !empty($b['start_date']) ? $b['start_date'] : $first->format('Y-m-d');
-            $e = $datesOn && !empty($b['end_date']) ? $b['end_date'] : $last->format('Y-m-d');
-            if ($s <= $last->format('Y-m-d') && $e >= $first->format('Y-m-d')) {
-                $line['from'] = (int)substr(max($s, $first->format('Y-m-d')), 8, 2);
-                $line['to'] = (int)substr(min($e, $last->format('Y-m-d')), 8, 2);
-                $line['open_start'] = $s < $first->format('Y-m-d');
-                $line['open_end'] = $e > $last->format('Y-m-d');
+            $s = $datesOn && !empty($b['start_date']) ? $b['start_date'] : $firstS;
+            $e = $datesOn && !empty($b['end_date']) ? $b['end_date'] : $lastS;
+            if ($s <= $lastS && $e >= $firstS) {
+                $line['from'] = $col(max($s, $firstS));
+                $line['to'] = $col(min($e, $lastS));
+                $line['open_start'] = $s < $firstS;
+                $line['open_end'] = $e > $lastS;
             }
             foreach ($payments[(int)$room['id']] ?? [] as $d) {
                 $t = rpay_payment_tenant($occupied, (string)($d['title'] ?? ''));
                 if ($t && (int)$t['id'] === (int)$b['id']) {
-                    if (strpos((string)$d['due_date'], $month) === 0) {
+                    if ($inRange((string)$d['due_date'])) {
                         $line['dues'][] = $d;
                     }
                 }
@@ -239,7 +267,7 @@ foreach ($rooms as $room) {
 $gen = [];
 $byMonth = []; // this month and the one before (its last payments run into this month)
 try {
-    foreach ([$prev, $month] as $m) {
+    foreach (array_merge([$prev], $rangeMonths) as $m) {
         $byMonth[$m] = $monthDues($m, $building);
     }
 } catch (BinvError $e) {
@@ -257,7 +285,7 @@ foreach ($byMonth as $m => $list) {
 }
 $savedP = rpay_saved_periods($conn, array_map(function ($d) { return (int)$d['id']; }, array_merge(...array_values($byMonth ?: [[]]))));
 foreach ($entryDues as $key => $list) {
-    $inMonth = array_values(array_filter($list, function ($d) use ($month) { return strpos((string)$d['due_date'], $month) === 0; }));
+    $inMonth = array_values(array_filter($list, function ($d) use ($inRange) { return $inRange((string)$d['due_date']); }));
     if (!$inMonth) {
         continue; // nothing due this month
     }
@@ -277,27 +305,27 @@ foreach ($entryDues as $key => $list) {
         elseif ((string)$d['due_date'] < $today) { $st = 'late'; $totals['overdue']++; }
         else { $st = 'soon'; }
         $per = rpay_line_period($d, null, $savedP);
-        $from = max((string)($per['from'] ?: $d['due_date']), $first->format('Y-m-d'));
-        $to = min((string)($per['to'] ?: $last->format('Y-m-d')), $last->format('Y-m-d'));
+        $from = max((string)($per['from'] ?: $d['due_date']), $firstS);
+        $to = min((string)($per['to'] ?: $lastS), $lastS);
         if ($to < $from) { $to = $from; }
         $tip = array_filter([(string)($d['title'] ?? '') ?: (string)($d['head']['name'] ?? ''), trim((string)($d['head']['name'] ?? '') . ' · ' . (string)($d['building']['name'] ?? '') . (!empty($d['unit']) ? ' · ' . $d['unit'] : ''), ' ·'),
             $dueText($d), $per['text'] !== '' ? 'Period ' . $per['text'] : '']);
-        $bars[] = ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => ($d['status'] ?? '') === 'paid' ? '' : $rpayBase . '/pay.php?due=' . (int)$d['id'], 'tip' => implode("\n", $tip), 'from' => (int)substr($from, 8, 2), 'to' => (int)substr($to, 8, 2), 'st' => $st, 'amount' => $amount, 'due' => (int)substr((string)$d['due_date'], 8, 2),
-                   'open_start' => (string)($per['from'] ?: $d['due_date']) < $first->format('Y-m-d'), 'open_end' => (string)($per['to'] ?: '') > $last->format('Y-m-d')];
+        $bars[] = ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => ($d['status'] ?? '') === 'paid' ? '' : $rpayBase . '/pay.php?due=' . (int)$d['id'], 'tip' => implode("\n", $tip), 'from' => $col($from), 'to' => $col($to), 'st' => $st, 'amount' => $amount, 'due' => $col((string)$d['due_date']),
+                   'open_start' => (string)($per['from'] ?: $d['due_date']) < $firstS, 'open_end' => (string)($per['to'] ?: '') > $lastS];
         if ($rank[$st] > $rank[$state]) { $state = $st; }
     }
     // The end of an earlier payment's period that runs into this month (paid on the 5th for the month before: its bar goes on to the 4th).
     foreach ($list as $d) {
-        if ((string)$d['due_date'] >= $first->format('Y-m-d')) { continue; }
+        if ((string)$d['due_date'] >= $firstS) { continue; }
         $per = rpay_line_period($d, null, $savedP);
-        if ((string)$per['to'] === '' || (string)$per['to'] < $first->format('Y-m-d')) { continue; }
+        if ((string)$per['to'] === '' || (string)$per['to'] < $firstS) { continue; }
         $got = (float)($d['received'] ?? 0);
         if (($d['status'] ?? '') === 'paid') { $st = 'paid'; }
         elseif ($got > 0) { $st = 'part'; }
         elseif ((string)$d['due_date'] < $today) { $st = 'late'; }
         else { $st = 'soon'; }
         $tip = array_filter([(string)($d['title'] ?? '') ?: (string)($d['head']['name'] ?? ''), $dueText($d), 'Period ' . $per['text']]);
-        array_unshift($bars, ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => '', 'tip' => implode("\n", $tip), 'from' => 1, 'to' => min($days, (int)substr((string)$per['to'], 8, 2)), 'st' => $st,
+        array_unshift($bars, ['go' => $rpayBase . '/due_detail.php?' . http_build_query(['due' => (int)$d['id'], 'month' => $month]), 'pay' => '', 'tip' => implode("\n", $tip), 'from' => 1, 'to' => $col(min((string)$per['to'], $lastS)), 'st' => $st,
             'amount' => (float)($d['amount'] ?? 0), 'due' => 0, 'carry' => true, 'open_start' => true, 'open_end' => false]);
         if ($rank[$st] > $rank[$state]) { $state = $st; }
     }
@@ -364,8 +392,10 @@ unset($items);
 $stateWord = ['paid' => 'Paid', 'part' => 'Part paid', 'late' => 'Overdue', 'soon' => 'Pending', 'none' => ''];
 $pageTitle = 'Calendar';
 require __DIR__ . '/includes/rpay_layout_header.php';
-$q = function (array $over) use ($month, $building) {
-    return '?' . http_build_query(array_merge(['month' => $month, 'building' => $building] + (($_GET['show'] ?? '') === 'expecting' ? ['show' => 'expecting'] : []), $over));
+$q = function (array $over) use ($month, $building, $rangeOn, $firstS, $lastS) {
+    $base = $rangeOn ? ['from' => $firstS, 'to' => $lastS, 'building' => $building] : ['month' => $month, 'building' => $building];
+    if (isset($over['month'])) { unset($base['from'], $base['to']); }
+    return '?' . http_build_query(array_merge($base + (($_GET['show'] ?? '') === 'expecting' ? ['show' => 'expecting'] : []), $over));
 };
 ?>
 <style>
@@ -414,7 +444,7 @@ $q = function (array $over) use ($month, $building) {
 <div class="d-flex flex-wrap align-items-center gap-3 mb-2">
   <div class="page-header-label mb-0">Calendar</div>
   <div class="rc-stats ms-auto">
-    <div><span>Due this month</span><b><?= h(rpay_money($totals['due'])) ?></b></div>
+    <div><span><?= $rangeOn ? 'Due in this period' : 'Due this month' ?></span><b><?= h(rpay_money($totals['due'])) ?></b></div>
     <div><span>Paid</span><b class="text-success"><?= h(rpay_money($totals['paid'])) ?></b></div>
     <div><span>Still to pay</span><b><?= h(rpay_money($totals['due'] - $totals['paid'])) ?></b></div>
     <div><span>Overdue</span><b class="<?= $totals['overdue'] ? 'text-danger' : '' ?>"><?= (int)$totals['overdue'] ?></b></div>
@@ -423,9 +453,11 @@ $q = function (array $over) use ($month, $building) {
 
 <div class="d-flex flex-wrap align-items-center gap-2 mb-2 position-relative">
   <form method="get" class="d-flex flex-nowrap gap-2 align-items-center m-0">
-    <a class="btn btn-sm btn-light border" href="<?= h($q(['month' => $prev])) ?>" title="Previous month"><i class="bi bi-chevron-left"></i></a>
-    <input type="month" name="month" value="<?= h($month) ?>" class="form-control form-control-sm" style="width:150px" onchange="this.form.submit()">
-    <a class="btn btn-sm btn-light border" href="<?= h($q(['month' => $next])) ?>" title="Next month"><i class="bi bi-chevron-right"></i></a>
+    <a class="btn btn-sm btn-light border" href="<?= h($rangeOn ? $q($prevRange) : $q(['month' => $prev])) ?>" title="<?= $rangeOn ? 'Earlier' : 'Previous month' ?>"><i class="bi bi-chevron-left"></i></a>
+    <input type="date" name="from" value="<?= h($firstS) ?>" class="form-control form-control-sm" style="width:140px" title="From" onchange="this.form.submit()">
+    <span class="small text-muted">to</span>
+    <input type="date" name="to" value="<?= h($lastS) ?>" class="form-control form-control-sm" style="width:140px" title="To (up to about 3 months)" onchange="this.form.submit()">
+    <a class="btn btn-sm btn-light border" href="<?= h($rangeOn ? $q($nextRange) : $q(['month' => $next])) ?>" title="<?= $rangeOn ? 'Later' : 'Next month' ?>"><i class="bi bi-chevron-right"></i></a>
     <a class="btn btn-sm btn-light border" href="<?= h($q(['month' => date('Y-m')])) ?>">Today</a>
     <?php if ($onlyExpecting): ?><input type="hidden" name="show" value="expecting"><?php endif; ?>
     <select name="building" class="form-select form-select-sm" style="width:auto;min-width:150px" onchange="this.form.submit()">
@@ -440,7 +472,7 @@ $q = function (array $over) use ($month, $building) {
     <span class="rc-key"><i class="rc-paid"></i>Paid</span><span class="rc-key"><i class="rc-part"></i>Part paid</span><span class="rc-key"><i class="rc-soon"></i>Not due yet</span><span class="rc-key"><i class="rc-late"></i>Overdue</span><span class="rc-key"><i class="rc-none"></i>No payment</span>
   </div>
   <div class="card card-round p-2" id="rcPick" style="display:none;position:absolute;z-index:1070;width:330px;max-width:92vw;top:100%;right:0;max-height:70vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.2)">
-    <div class="small text-muted mb-1">Tick what to show; use the arrows to set the order. Saved on this computer.</div>
+    <div class="small text-muted mb-1">Tick what to show; open a group with the arrow to pick each bed or line. Use the arrows to set the order. Saved on this computer.</div>
     <div id="rcPickList"></div>
     <button type="button" class="btn btn-sm btn-light border mt-2" id="rcPickReset">Reset</button>
   </div>
@@ -452,19 +484,19 @@ $q = function (array $over) use ($month, $building) {
     <div class="text-muted text-center py-5"><?= $onlyExpecting ? "Nothing is waiting for payment this month." : "Nothing is due this month." ?></div>
   <?php else: ?>
   <div class="rc-grid">
-    <div class="rc-name rc-corner"><?= h($first->format('M Y')) ?></div>
+    <div class="rc-name rc-corner"><?= h($first->format('M Y') . ($first->format('Y-m') !== $last->format('Y-m') ? ' – ' . $last->format('M Y') : '')) ?></div>
     <?php for ($d = 1; $d <= $days; $d++):
-      $dt = DateTime::createFromFormat('!Y-m-d', $month . '-' . sprintf('%02d', $d)); ?>
-      <div class="rc-head<?= in_array($dt->format('N'), ['6', '7'], true) ? ' we' : '' ?><?= $dt->format('Y-m-d') === $today ? ' today' : '' ?>"><?= h($dt->format('D')) ?><b><?= $d ?></b></div>
+      $dt = (clone $first)->modify('+' . ($d - 1) . ' days'); ?>
+      <div class="rc-head<?= in_array($dt->format('N'), ['6', '7'], true) ? ' we' : '' ?><?= $dt->format('Y-m-d') === $today ? ' today' : '' ?>"><?= h($dt->format('D')) ?><b><?= $dt->format('j') ?></b><?= $dt->format('j') === '1' || $d === 1 ? '<small style="display:block;font-size:.6rem">' . h($dt->format('M')) . '</small>' : '' ?></div>
     <?php endfor; ?>
 
     <?php
     // Blocks: one for each income group. Rooms' beds go under their group, then the other groups. Rows are numbered
     // inside their block (data-r); the page script puts the blocks in the chosen order and hides the unticked ones.
     $blockList = [];
-    $cell = function ($i, $key, $r) use ($days, $month, $today) {
+    $cell = function ($i, $key, $r) use ($days, $first, $today) {
         for ($d = 1; $d <= $days; $d++) {
-            $ymd = $month . '-' . sprintf('%02d', $d);
+            $ymd = (clone $first)->modify('+' . ($d - 1) . ' days')->format('Y-m-d');
             $dow = (int)date('N', strtotime($ymd));
             echo '<div class="rc-el rc-cell rc-click' . ($dow >= 6 ? ' we' : '') . ($ymd === $today ? ' today' : '') . '" data-g="' . h($key) . '" data-r="' . $r . '" data-i="' . h((string)$i) . '" style="grid-column:' . ($d + 1) . '"></div>';
         }
@@ -503,7 +535,7 @@ $q = function (array $over) use ($month, $building) {
              style="grid-column:<?= $L['from'] + 1 ?> / <?= $L['to'] + 2 ?>"><span><?= h($L['name'] !== '' ? $L['name'] : 'Occupied') ?></span><em><?= h(trim($stateWord[$L['state']] . ' · ' . $rent, ' ·')) ?></em></a>
         <?php endif; ?>
         <?php foreach ($L['dues'] as $d): ?>
-          <div class="rc-el rc-due" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-tip="<?= h($dueText($d)) ?>" data-pay="<?= h(($d['status'] ?? '') === 'paid' ? '' : $rpayBase . '/pay.php?due=' . (int)$d['id']) ?>" style="grid-column:<?= (int)substr((string)$d['due_date'], 8, 2) + 1 ?>"><?= h(number_format((float)($d['amount'] ?? 0), 0)) ?></div>
+          <div class="rc-el rc-due" data-g="<?= h($key) ?>" data-r="<?= $r ?>" data-tip="<?= h($dueText($d)) ?>" data-pay="<?= h(($d['status'] ?? '') === 'paid' ? '' : $rpayBase . '/pay.php?due=' . (int)$d['id']) ?>" style="grid-column:<?= $col((string)$d['due_date']) + 1 ?>"><?= h(number_format((float)($d['amount'] ?? 0), 0)) ?></div>
         <?php endforeach; ?>
       <?php endforeach; ?>
     <?php endforeach; ?>
@@ -535,7 +567,25 @@ $q = function (array $over) use ($month, $building) {
   var blocks = <?= json_encode($blockList, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
   var LS = 'rcCalendar';
   var st; try { st = JSON.parse(localStorage.getItem(LS) || '{}'); } catch (e) { st = {}; }
-  st.order = st.order || []; st.hidden = st.hidden || [];
+  st.order = st.order || []; st.hidden = st.hidden || []; st.rows = st.rows || [];
+  var openG = {};
+  function escA(t) { return String(t).replace(/[&<>"]/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+  // The rows (beds / lines) of one block, read from the page: [{r, key, label}]
+  // Until you change the bed list yourself, only the occupied beds are shown (vacant ones are off).
+  function hid(x) { return st.rowsSet ? st.rows.indexOf(x.key) > -1 : x.sub === 'Vacant'; }
+  function touch() {
+    if (st.rowsSet) return;
+    st.rows = []; st.rowsSet = true;
+    blocks.forEach(function (b) { rowsOf(b.key).forEach(function (x) { if (x.sub === 'Vacant') st.rows.push(x.key); }); });
+  }
+  function rowsOf(k) {
+    var out = [];
+    document.querySelectorAll('.rc-name[data-g="' + k + '"]').forEach(function (e) {
+      var sm = e.querySelector('small'), lab = (e.firstChild ? e.firstChild.textContent : '').trim(), sub = sm ? sm.textContent.trim() : '';
+      out.push({r: parseInt(e.getAttribute('data-r'), 10), key: k + '|' + lab + '|' + sub, label: lab, sub: sub});
+    });
+    return out;
+  }
   function ordered() {
     var keys = blocks.map(function (b) { return b.key; });
     var out = st.order.filter(function (k) { return keys.indexOf(k) > -1; });
@@ -546,35 +596,55 @@ $q = function (array $over) use ($month, $building) {
   function layout() {
     var row = 2; // row 1 is the days
     ordered().forEach(function (k) {
-      var els = document.querySelectorAll('.rc-el[data-g="' + k + '"]'), hide = st.hidden.indexOf(k) > -1, max = 0;
+      var els = document.querySelectorAll('.rc-el[data-g="' + k + '"]'), blockHide = st.hidden.indexOf(k) > -1;
+      var pos = {1: 0}, n = 0, hideR = {};
+      rowsOf(k).forEach(function (x) { if (hid(x)) hideR[x.r] = true; else pos[x.r] = ++n; });
+      if (n === 0 && rowsOf(k).length) blockHide = true; // every row of the block is unticked
       els.forEach(function (e) {
-        e.style.display = hide ? 'none' : '';
-        var r = parseInt(e.getAttribute('data-r'), 10); max = Math.max(max, r);
-        e.style.gridRow = String(row + r - 1);
+        var r = parseInt(e.getAttribute('data-r'), 10);
+        e.style.display = (blockHide || hideR[r]) ? 'none' : '';
+        e.style.gridRow = String(row + (pos[r] !== undefined ? pos[r] : r - 1));
       });
-      if (!hide) row += max;
+      if (!blockHide) row += 1 + n;
     });
   }
   function drawPick() {
     var name = {}; blocks.forEach(function (b) { name[b.key] = b.name; });
     var o = ordered();
     document.getElementById('rcPickList').innerHTML = o.map(function (k, n) {
-      return '<div class="d-flex align-items-center gap-2 py-1 border-bottom"><input type="checkbox" class="form-check-input mt-0" data-k="' + k + '"' + (st.hidden.indexOf(k) > -1 ? '' : ' checked') + '>' +
-        '<span class="flex-grow-1 small">' + name[k].replace(/[&<>"]/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }) + '</span>' +
+      var rs = rowsOf(k), on = rs.filter(function (x) { return !hid(x); }).length, open = !!openG[k];
+      var head = '<div class="d-flex align-items-center gap-2 py-1 border-bottom"><input type="checkbox" class="form-check-input mt-0" data-k="' + escA(k) + '"' + (st.hidden.indexOf(k) > -1 ? '' : ' checked') + '>' +
+        '<span class="flex-grow-1 small">' + escA(name[k]) + (rs.length ? ' <span class="text-muted">(' + on + '/' + rs.length + ')</span>' : '') + '</span>' +
+        (rs.length ? '<button type="button" class="btn btn-sm btn-light border py-0" data-x="' + escA(k) + '" title="Choose each one"><i class="bi bi-chevron-' + (open ? 'up' : 'down') + '"></i></button>' : '') +
         '<button type="button" class="btn btn-sm btn-light border py-0" data-up="' + n + '"' + (n === 0 ? ' disabled' : '') + '><i class="bi bi-arrow-up"></i></button>' +
         '<button type="button" class="btn btn-sm btn-light border py-0" data-down="' + n + '"' + (n === o.length - 1 ? ' disabled' : '') + '><i class="bi bi-arrow-down"></i></button></div>';
+      if (!open) return head;
+      var sub = '<div class="ps-4 py-1 border-bottom"><div class="small mb-1"><a href="#" data-all="' + escA(k) + '">All</a> · <a href="#" data-none="' + escA(k) + '">None</a></div>' + rs.map(function (x) {
+        return '<label class="d-flex align-items-center gap-2 small py-0"><input type="checkbox" class="form-check-input mt-0" data-rk="' + escA(x.key) + '"' + (hid(x) ? '' : ' checked') + '><span>' + escA(x.label) + (x.sub ? ' <span class="text-muted">· ' + escA(x.sub) + '</span>' : '') + '</span></label>';
+      }).join('') + '</div>';
+      return head + sub;
     }).join('');
   }
   document.getElementById('rcPickBtn').onclick = function (e) { e.stopPropagation(); var p = document.getElementById('rcPick'); p.style.display = p.style.display === 'none' ? '' : 'none'; drawPick(); };
   document.getElementById('rcPick').onclick = function (e) {
     e.stopPropagation();
-    var t = e.target.closest('button,input'); if (!t) return;
-    var o = ordered(), n;
-    if (t.hasAttribute('data-k')) { var k = t.getAttribute('data-k'), at = st.hidden.indexOf(k); if (t.checked) { if (at > -1) st.hidden.splice(at, 1); } else if (at < 0) st.hidden.push(k); }
+    var t = e.target.closest('button,input,a'); if (!t) return;
+    var o = ordered(), n, k, at;
+    if (t.tagName === 'A') e.preventDefault();
+    if (t.hasAttribute('data-k')) { k = t.getAttribute('data-k'); at = st.hidden.indexOf(k); if (t.checked) { if (at > -1) st.hidden.splice(at, 1); } else if (at < 0) st.hidden.push(k); }
+    else if (t.hasAttribute('data-rk')) { touch(); k = t.getAttribute('data-rk'); at = st.rows.indexOf(k); if (t.checked) { if (at > -1) st.rows.splice(at, 1); } else if (at < 0) st.rows.push(k); }
+    else if (t.hasAttribute('data-x')) { k = t.getAttribute('data-x'); openG[k] = !openG[k]; }
+    else if (t.hasAttribute('data-all') || t.hasAttribute('data-none')) {
+      touch(); k = t.getAttribute('data-all') || t.getAttribute('data-none');
+      var keys = rowsOf(k).map(function (x) { return x.key; });
+      st.rows = st.rows.filter(function (x) { return keys.indexOf(x) < 0; });
+      if (t.hasAttribute('data-none')) st.rows = st.rows.concat(keys);
+      st.hidden = st.hidden.filter(function (x) { return x !== k; });
+    }
     else if (t.hasAttribute('data-up') || t.hasAttribute('data-down')) {
       n = parseInt(t.getAttribute('data-up') || t.getAttribute('data-down'), 10); var m = t.hasAttribute('data-up') ? n - 1 : n + 1;
       var x = o[n]; o[n] = o[m]; o[m] = x; st.order = o;
-    } else if (t.id === 'rcPickReset') { st = {order: [], hidden: []}; }
+    } else if (t.id === 'rcPickReset') { st = {order: [], hidden: [], rows: []}; }
     save(); layout(); drawPick();
   };
   document.addEventListener('click', function () { document.getElementById('rcPick').style.display = 'none'; });
