@@ -42,7 +42,7 @@ $wsNav = [
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
     <link href="<?= h($coAssets) ?>/construction.css?v=20260510-1548" rel="stylesheet">
-    <link href="<?= h($coAssets) ?>/construction-ui-v2.css?v=20260729-badges1" rel="stylesheet">
+    <link href="<?= h($wsBase) ?>/assets/ws-ui.css?v=20261231a" rel="stylesheet">
     <style id="co-theme-vars">body.co-ui-v2 { <?= $wsThemeCss ?> }</style>
     <style>
         :root {
