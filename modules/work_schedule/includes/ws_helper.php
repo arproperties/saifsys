@@ -20,6 +20,8 @@ require_once dirname(__DIR__, 3) . '/includes/company_helper.php';
 require_once dirname(__DIR__, 3) . '/includes/module_access.php';
 require_once dirname(__DIR__, 3) . '/includes/rbac_department.php';
 require_once dirname(__DIR__, 3) . '/includes/url_helper.php';
+// The line to Reem (key, employee code, errors) is Building Inventory's; reused, not copied.
+require_once dirname(__DIR__, 3) . '/modules/building_inventory/includes/binv_helper.php';
 
 // The schedule is about Dubai days; live PHP runs in UTC.
 date_default_timezone_set('Asia/Dubai');
@@ -60,12 +62,13 @@ function ws_clean_date(?string $d): string
 /** @return array<int, array> id => place row */
 function ws_places(PDO $conn, bool $activeOnly = false): array
 {
-    $sql = 'SELECT id, name, area, kind, is_active, sort_order FROM ws_places'
+    $sql = 'SELECT id, name, area, kind, reem_project_id, is_active, sort_order FROM ws_places'
         . ($activeOnly ? ' WHERE is_active = 1' : '')
         . ' ORDER BY sort_order, name';
     $out = [];
     foreach ($conn->query($sql)->fetchAll(PDO::FETCH_ASSOC) as $r) {
         $r['id'] = (int)$r['id'];
+        $r['reem_project_id'] = $r['reem_project_id'] !== null ? (int)$r['reem_project_id'] : null;
         $out[$r['id']] = $r;
     }
     return $out;
@@ -114,9 +117,33 @@ function ws_employees(PDO $conn): array
             'home_place_id' => $r['home_place_id'] !== null ? (int)$r['home_place_id'] : null,
             'short_name' => ws_short_name($r),
             'own_short' => trim((string)$r['short_name']),
+            'skills' => [],
         ];
     }
+    foreach ($conn->query('SELECT employee_id, skill_id FROM ws_worker_skills')->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $eid = (int)$r['employee_id'];
+        if (isset($out[$eid])) $out[$eid]['skills'][] = (int)$r['skill_id'];
+    }
     return $out;
+}
+
+/** @return array<int, array{id:int,name:string,is_active:int}> id => skill */
+function ws_skills(PDO $conn, bool $activeOnly = false): array
+{
+    $out = [];
+    $sql = 'SELECT id, name, is_active FROM ws_skills' . ($activeOnly ? ' WHERE is_active = 1' : '') . ' ORDER BY sort_order, name';
+    foreach ($conn->query($sql)->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $r['id'] = (int)$r['id'];
+        $r['is_active'] = (int)$r['is_active'];
+        $out[$r['id']] = $r;
+    }
+    return $out;
+}
+
+/** True when the person has the skill, or when no skill is asked for. */
+function ws_has_skill(array $employees, int $eid, ?int $skillId): bool
+{
+    return !$skillId || in_array($skillId, $employees[$eid]['skills'] ?? [], true);
 }
 
 /** The name used in the message: the one set here, else HR nickname, else first name. */
@@ -156,7 +183,7 @@ function ws_load_blocks(PDO $conn, int $dayId): array
 
     $blockIds = array_map(fn($b) => (int)$b['id'], $blocks);
     $in = implode(',', array_fill(0, count($blockIds), '?'));
-    $st = $conn->prepare("SELECT id, block_id, task FROM ws_lines WHERE block_id IN ($in) ORDER BY sort_order, id");
+    $st = $conn->prepare("SELECT id, block_id, task, skill_id FROM ws_lines WHERE block_id IN ($in) ORDER BY sort_order, id");
     $st->execute($blockIds);
     $lines = $st->fetchAll(PDO::FETCH_ASSOC);
 
@@ -177,6 +204,7 @@ function ws_load_blocks(PDO $conn, int $dayId): array
     foreach ($lines as $l) {
         $linesByBlock[(int)$l['block_id']][] = [
             'task' => (string)$l['task'],
+            'skill_id' => $l['skill_id'] !== null ? (int)$l['skill_id'] : null,
             'workers' => $workersByLine[(int)$l['id']] ?? [],
         ];
     }
@@ -194,7 +222,7 @@ function ws_load_blocks(PDO $conn, int $dayId): array
 }
 
 /** Clean what the page sent: drop empty parts, trim and cap text, keep known ids only. */
-function ws_clean_blocks($raw, array $places, array $employees): array
+function ws_clean_blocks($raw, array $places, array $employees, array $skills = []): array
 {
     $out = [];
     if (!is_array($raw)) return $out;
@@ -224,7 +252,8 @@ function ws_clean_blocks($raw, array $places, array $employees): array
             }
             $task = $cut($l['task'] ?? '', 500);
             if ($task === '' && !$workers) continue;
-            $lines[] = ['task' => $task, 'workers' => $workers];
+            $skillId = (int)($l['skill_id'] ?? 0);
+            $lines[] = ['task' => $task, 'skill_id' => isset($skills[$skillId]) ? $skillId : null, 'workers' => $workers];
         }
         $notes = $cut($b['notes'] ?? '', 2000);
         if ($siteName === '' && !$lines && $notes === '') continue;
@@ -258,13 +287,13 @@ function ws_save_day(PDO $conn, string $date, string $greeting, array $blocks, i
             $dayId = (int)$conn->lastInsertId();
         }
         $insB = $conn->prepare('INSERT INTO ws_blocks (day_id, place_id, site_name, time_text, notes, sort_order) VALUES (?, ?, ?, ?, ?, ?)');
-        $insL = $conn->prepare('INSERT INTO ws_lines (block_id, task, sort_order) VALUES (?, ?, ?)');
+        $insL = $conn->prepare('INSERT INTO ws_lines (block_id, task, skill_id, sort_order) VALUES (?, ?, ?, ?)');
         $insW = $conn->prepare('INSERT INTO ws_line_workers (line_id, employee_id, name, sort_order) VALUES (?, ?, ?, ?)');
         foreach ($blocks as $bi => $b) {
             $insB->execute([$dayId, $b['place_id'], $b['site_name'], $b['time_text'] ?: null, $b['notes'] ?: null, $bi]);
             $blockId = (int)$conn->lastInsertId();
             foreach ($b['lines'] as $li => $l) {
-                $insL->execute([$blockId, $l['task'] ?: null, $li]);
+                $insL->execute([$blockId, $l['task'] ?: null, $l['skill_id'] ?? null, $li]);
                 $lineId = (int)$conn->lastInsertId();
                 foreach ($l['workers'] as $wi => $w) {
                     $insW->execute([$lineId, $w['employee_id'], $w['name'], $wi]);
@@ -348,22 +377,33 @@ function ws_message_text(string $date, string $greeting, array $blocks): string
  *
  * @return list<array{type:string,title:string,message:string,swap?:array}>
  */
-function ws_insights(array $blocks, array $employees, array $travel, array $places): array
+function ws_insights(array $blocks, array $employees, array $travel, array $places, array $skills = []): array
 {
     $out = [];
+    $skillName = fn(?int $id) => $id && isset($skills[$id]) ? $skills[$id]['name'] : '';
 
     // Teams: one per line that sits on a known site and has workers with a home.
     $teams = [];
     $where = [];         // employee_id => list of site names (double booking)
     $noHome = [];        // employee_id => name
     $noTravel = [];      // "home → site" => true
+    $noSkills = [];      // employee_id => name (no skills ticked at all)
+    $wrongSkill = [];    // list of "Name (needs AC at Park Place)"
     foreach ($blocks as $bi => $b) {
         foreach ($b['lines'] as $li => $l) {
             $members = [];
+            $empIds = [];
+            $need = $l['skill_id'] ?? null;
             foreach ($l['workers'] as $w) {
                 $eid = $w['employee_id'];
                 if (!$eid || !isset($employees[$eid])) continue;
                 $where[$eid][] = $b['site_name'];
+                $empIds[] = $eid;
+                if (!$employees[$eid]['skills']) {
+                    $noSkills[$eid] = $w['name'];
+                } elseif (!ws_has_skill($employees, $eid, $need)) {
+                    $wrongSkill[] = $w['name'] . ' (' . $b['site_name'] . ' needs ' . $skillName($need) . ')';
+                }
                 $home = $employees[$eid]['home_place_id'];
                 if (!$home) {
                     $noHome[$eid] = $w['name'];
@@ -375,13 +415,15 @@ function ws_insights(array $blocks, array $employees, array $travel, array $plac
                 $members[] = ['id' => $eid, 'name' => $w['name'], 'home' => $home];
             }
             if ($b['place_id'] && $members) {
-                $teams[] = ['bi' => $bi, 'li' => $li, 'site' => $b['place_id'], 'site_name' => $b['site_name'], 'members' => $members, 'names' => array_column($l['workers'], 'name')];
+                $teams[] = ['bi' => $bi, 'li' => $li, 'site' => $b['place_id'], 'site_name' => $b['site_name'], 'members' => $members,
+                    'names' => array_column($l['workers'], 'name'), 'need' => $need, 'emp' => $empIds];
             }
         }
     }
 
     // Swaps between two teams at different sites.
     $swaps = [];
+    $blocked = [];
     $n = count($teams);
     for ($i = 0; $i < $n; $i++) {
         for ($j = $i + 1; $j < $n; $j++) {
@@ -395,6 +437,14 @@ function ws_insights(array $blocks, array $employees, array $travel, array $plac
             if ($now === null || $nowB === null || $altA === null || $altB === null) continue;
             $saving = ($now + $nowB) - ($altA + $altB);
             if ($saving < WS_SWAP_MIN_SAVING) continue;
+            // Only when each team can do the other job (skills ticked on the Setup page).
+            $missing = [];
+            foreach ($A['emp'] as $eid) if (!ws_has_skill($employees, $eid, $B['need'])) $missing[] = $employees[$eid]['short_name'] . ' (' . $skillName($B['need']) . ')';
+            foreach ($B['emp'] as $eid) if (!ws_has_skill($employees, $eid, $A['need'])) $missing[] = $employees[$eid]['short_name'] . ' (' . $skillName($A['need']) . ')';
+            if ($missing) {
+                $blocked[] = ['saving' => $saving, 'A' => $A, 'B' => $B, 'missing' => $missing];
+                continue;
+            }
             $swaps[] = ['saving' => $saving, 'A' => $A, 'B' => $B, 'now' => $now + $nowB, 'alt' => $altA + $altB];
         }
     }
@@ -407,13 +457,35 @@ function ws_insights(array $blocks, array $employees, array $travel, array $plac
         $used[$ka] = $used[$kb] = true;
         $an = ws_join_names($s['A']['names']);
         $bn = ws_join_names($s['B']['names']);
+        $needs = [];
+        if ($s['A']['need']) $needs[] = $s['A']['site_name'] . ' needs ' . $skillName($s['A']['need']);
+        if ($s['B']['need']) $needs[] = $s['B']['site_name'] . ' needs ' . $skillName($s['B']['need']);
+        $skillNote = $needs
+            ? ' Skills match (' . implode(', ', $needs) . ').'
+            : ' No skill is set on these jobs, so check both teams can do the other job.';
         $out[] = [
             'type' => 'warning',
             'title' => 'Closer team: save about ' . $s['saving'] . ' min of driving',
             'message' => 'Send ' . $an . ' to ' . $s['B']['site_name'] . ' and ' . $bn . ' to ' . $s['A']['site_name']
                 . '. Driving for both teams goes from ' . $s['now'] . ' to ' . $s['alt']
-                . ' min (one way, people with a home set). Check both teams can do the other job first.',
+                . ' min (one way, people with a home set).' . $skillNote
+                . ((count($s['A']['names']) > count($s['A']['emp']) || count($s['B']['names']) > count($s['B']['emp'])) ? ' Typed names (not in HR) are not checked.' : ''),
             'swap' => ['a' => [$s['A']['bi'], $s['A']['li']], 'b' => [$s['B']['bi'], $s['B']['li']]],
+        ];
+    }
+
+    usort($blocked, fn($x, $y) => $y['saving'] <=> $x['saving']);
+    foreach (array_slice($blocked, 0, 2) as $s) {
+        $ka = $s['A']['bi'] . ':' . $s['A']['li'];
+        $kb = $s['B']['bi'] . ':' . $s['B']['li'];
+        if (isset($used[$ka]) || isset($used[$kb])) continue;
+        $out[] = [
+            'type' => 'info',
+            'title' => 'Closer team, but skills missing',
+            'message' => 'Swapping ' . ws_join_names($s['A']['names']) . ' (' . $s['A']['site_name'] . ') with ' . ws_join_names($s['B']['names'])
+                . ' (' . $s['B']['site_name'] . ') would save about ' . $s['saving'] . ' min, but these are not marked for the other job: '
+                . implode(', ', array_unique($s['missing'])) . '. If they can do it, tick the skill on the Setup page.',
+            'link' => 'setup.php#workers',
         ];
     }
 
@@ -425,6 +497,22 @@ function ws_insights(array $blocks, array $employees, array $travel, array $plac
                 'message' => $employees[$eid]['short_name'] . ' is on ' . count($sites) . ' lines: ' . implode(', ', array_unique($sites)) . '.',
             ];
         }
+    }
+    if ($wrongSkill) {
+        $out[] = [
+            'type' => 'danger',
+            'title' => 'Skill does not match',
+            'message' => 'Not marked for this job: ' . implode('; ', array_unique($wrongSkill)) . '. Change the team, or tick the skill on the Setup page if they can do it.',
+            'link' => 'setup.php#workers',
+        ];
+    }
+    if ($noSkills) {
+        $out[] = [
+            'type' => 'info',
+            'title' => 'Skills not set',
+            'message' => 'Tick what these people can do: ' . implode(', ', array_values($noSkills)) . '.',
+            'link' => 'setup.php#workers',
+        ];
     }
     if ($noHome) {
         $out[] = [
@@ -488,4 +576,87 @@ function ws_day_drive_minutes(array $blocks, array $employees, array $travel): i
         }
     }
     return $sum;
+}
+
+/* ───────────── Reem: the day's manpower plan for linked project sites ───────────── */
+
+const WS_REEM_PATH = '/api/from-saifsys/projects';
+
+/** One call to Reem's projects, as the person logged in. Throws BinvError with Reem's own sentence. */
+function ws_reem(PDO $conn, string $method, string $path = '', ?array $json = null, int $timeout = 8)
+{
+    return binv_reem(binv_employee_code($conn, (int)current_user_id()), $method, $path, $json, null, false, $timeout, WS_REEM_PATH);
+}
+
+/**
+ * The plan rows Reem keeps for one site block: per trade, how many and who.
+ * Trade = the skill the line needs, else its task. A line with no people whose task starts
+ * with a number ("7 helpers (third party)") counts that number.
+ */
+function ws_plan_rows(array $block, array $skills): array
+{
+    $rows = [];
+    foreach ($block['lines'] as $l) {
+        $names = array_column($l['workers'], 'name');
+        $count = count($names);
+        $task = trim((string)$l['task']);
+        $trade = !empty($l['skill_id']) && isset($skills[$l['skill_id']]) ? $skills[$l['skill_id']]['name'] : $task;
+        if (!$count && preg_match('/^(\d{1,4})\s+(.+)$/u', $task, $m)) {
+            $count = (int)$m[1];
+            $trade = trim($m[2]);
+        }
+        if (!$count) continue;
+        if ($trade === '') $trade = 'Workers';
+        $trade = mb_substr($trade, 0, 60);
+        $key = mb_strtolower($trade);
+        if (!isset($rows[$key])) $rows[$key] = ['trade' => $trade, 'count' => 0, 'names' => []];
+        $rows[$key]['count'] += $count;
+        $rows[$key]['names'] = array_values(array_unique(array_merge($rows[$key]['names'], $names)));
+    }
+    return array_values($rows);
+}
+
+/**
+ * Send the day's plan for every site linked to a Reem project (an empty plan clears a site
+ * that is no longer on the day). Returns problems to show; saving the schedule never fails
+ * because of Reem.
+ */
+function ws_send_plans(PDO $conn, string $date, array $blocks, array $places, array $skills): array
+{
+    $linked = array_filter($places, fn($p) => !empty($p['reem_project_id']));
+    if (!$linked || !binv_reem_configured()) return [];
+    $problems = [];
+    foreach ($linked as $p) {
+        $rows = [];
+        foreach ($blocks as $b) {
+            if ((int)$b['place_id'] === $p['id']) $rows = array_merge($rows, ws_plan_rows($b, $skills));
+        }
+        try {
+            ws_reem($conn, 'PUT', '/' . $p['reem_project_id'] . '/plan/' . $date, ['rows' => $rows]);
+        } catch (Throwable $e) {
+            $problems[] = $p['name'] . ': ' . $e->getMessage();
+        }
+    }
+    return $problems;
+}
+
+/**
+ * Planned vs recorded in Reem for one day, per linked place id: ['planned' => ?int, 'recorded' => ?int]
+ * or ['error' => text]. Asked with a short wait; never breaks the page.
+ */
+function ws_reem_day(PDO $conn, string $date, array $places): array
+{
+    $out = [];
+    if (!binv_reem_configured()) return $out;
+    foreach ($places as $p) {
+        if (empty($p['reem_project_id'])) continue;
+        try {
+            $days = ws_reem($conn, 'GET', '/' . $p['reem_project_id'] . '/plan?from=' . $date . '&to=' . $date, null, 4);
+            $d = $days[0] ?? [];
+            $out[$p['id']] = ['planned' => $d['planned'] ?? null, 'recorded' => $d['recorded'] ?? null];
+        } catch (Throwable $e) {
+            $out[$p['id']] = ['error' => $e->getMessage()];
+        }
+    }
+    return $out;
 }

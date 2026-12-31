@@ -1,106 +1,144 @@
 ---
 name: saifsys-screens-reem-backend
-description: Build a new saifsys module as screens only, with the data and the rules kept in the Reem app (~/Sites/jarvis). Use whenever the user asks for a new module, page or feature in saifsys that Reem already has or should own, says things like "saifsys is frontend only", "my backend is in Reem", "same as building inventory", "link it with Reem", or pastes a spec that asks for new saifsys tables or an api/jarvis/v1 module for something Reem keeps. Covers checking Reem first, the door Reem opens for saifsys, the saifsys client and pages, the launcher lines, testing both sides on this Mac, and the upload lists.
+description: Build a new saifsys module (a launcher tile) - either screens only with the data and rules kept in the Reem app (~/Sites/jarvis), or saifsys's own data that links to Reem. Use whenever the user asks for a new module, page or feature in saifsys, says "saifsys is frontend only", "my backend is in Reem", "same as building inventory", "link it with Reem", "show on launcher", or pastes a spec that asks for new saifsys tables or an api/jarvis/v1 module. Covers checking Reem first, the door Reem opens for saifsys, the launcher and role tick, the look (Ocean construction design system), testing both sides on this Mac, and putting it live (PR, merge, Hostinger upload, phpMyAdmin SQL).
 ---
 
-# A saifsys module that is only screens, with Reem behind it
+# A new saifsys module, and how it meets Reem
 
-The user's rule, said on 2026-10-03 while building Building Inventory: "saifsys I want
-to use as frontend layer only, because my backend + AI is already built in the Reem
-application." One list, kept in Reem; saifsys draws it. Building Inventory
-(`modules/building_inventory/`, Reem `server/inventory.js`) is the worked example —
-copy its shape.
+The user's rule (2026-10-03, Building Inventory): "saifsys I want to use as frontend
+layer only, because my backend + AI is already built in the Reem application." One
+list, kept in one place. Worked examples:
 
-He wants short, plain answers, one question at a time, and no long breakdowns. He
-uploads saifsys files himself and deploys Reem himself. Do not commit or deploy.
+- **Screens only, Reem keeps everything:** Building Inventory (`modules/building_inventory/`,
+  Reem `server/inventory.js`).
+- **saifsys keeps its own data, and links to Reem:** Daily Work Schedule
+  (`modules/work_schedule/`, 2026-12-31). Its workers are HR employees, which live in
+  saifsys, so its tables are `ws_*` here; only the project manpower plan goes to Reem
+  (`server/projects.js` `savePlan`/`planOf`).
+
+He wants short, plain answers, one point at a time, and a plan before any big change.
 
 ## 1. Read Reem before writing anything
 
-Look in `~/Sites/jarvis/server/` for the feature (`grep -ril <word> server`). Three
-cases:
+`grep -ril <word> ~/Sites/jarvis/server` for the feature and its neighbours (for a
+labour schedule, also look for manpower, projects, staff). Decide which case it is:
 
 - **Reem has it** (tables in `server/db.js`, a router in `server/<name>.js`): saifsys
-  gets screens only. No saifsys tables, no SQL file, no `api/jarvis/v1` module.
-- **Reem does not have it but should own it**: say so, and plan the backend in Reem
-  first, then the screens.
-- **It is saifsys's own data** (leases, payroll, bookings): this skill does not apply.
+  gets screens only. No saifsys tables, no SQL, no `api/jarvis/v1` module.
+- **Reem does not have it but should own it**: say so and plan the Reem backend first.
+- **It is saifsys's own data** (HR employees, leases, payroll, bookings): saifsys tables
+  are right. Still check whether Reem keeps something next to it, and offer a link
+  rather than a second copy (the Work Schedule sends its plan; Reem keeps what the site
+  confirms).
 
-A pasted spec that asks for saifsys tables for something Reem keeps is wrong about
-that. Say what you found in Reem and ask before building. This mistake cost a full
-rebuild once.
+A pasted spec that asks for saifsys tables for something Reem keeps is wrong about it.
+Say what you found and ask. That mistake once cost a full rebuild.
 
-## 2. Say the plan in a few lines and wait for yes
+## 2. Plan in a few lines, wait for yes
 
-What Reem already has, what saifsys will show, what (if anything) must be added to
-Reem. He reads "can we...?" as a question, and big changes need his yes first. Show
-him the exact lines before touching a file that decides who sees a module
-(`includes/module_access.php`, `includes/rbac_department.php`, `select-module.php`).
+What Reem has, what saifsys will show or store, what must change in Reem. "Can we...?"
+is a question, not a go. If he picks several improvements at once, still show the plan
+first, then do them in the order agreed.
 
 ## 3. The Reem side
 
-- **The door.** `server/fromSaifsys.js` checks the shared key (`SAIFSYS_DOOR_KEY` in
-  Reem's `.env` = `REEM_DOOR_KEY` in saifsys `includes/config.php`) and turns the
-  request into a Reem user. Mount the feature's existing router behind it in
-  `server/index.js`, above `app.use('/api', requireUser)`:
+- **The door:** `server/fromSaifsys.js` checks the shared key (`SAIFSYS_DOOR_KEY` in
+  Reem's `.env` = `REEM_DOOR_KEY` in saifsys `includes/config.php`) and turns the request
+  into the Reem user linked to the HR employee code (`X-Saifsys-Employee`, via
+  `hr_links`). Never by email.
+- Mount the feature's existing router behind it in `server/index.js`, next to the others
+  and above `app.use('/api', requireUser)`:
   `app.use('/api/from-saifsys/<name>', fromSaifsys, <name>Routes);`
-  The same router then serves Reem's own screen and saifsys, so the rules are
-  written once.
-- **Who is at the screen** is the HR employee code (`X-Saifsys-Employee`), matched
-  through Reem's `hr_links`. Never by email: a saifsys user can type any email on
-  their own profile.
-- **Who may do what** stays Reem's rule (master, building administrator, ...).
-  saifsys never decides it.
-- New behaviour (like "take for a job") is a new function and route in Reem, with a
-  test in `tests/`.
-- Schema changes go in `server/db.js` as `ADD COLUMN IF NOT EXISTS` and idempotent
-  `UPDATE`s; they run on every start, so they must be safe to run twice.
+  Mounted so far: inventory, recurring-payments, projects.
+- **Who may do what stays Reem's rule** (master, project manager, building keeper).
+  saifsys never decides it; it shows Reem's sentence when Reem refuses.
+- New behaviour = a function + route in Reem, with a test in `tests/` (e.g.
+  `tests/projects.test.js` "the office plan for a day").
+- Schema: `CREATE TABLE IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` in `server/db.js`;
+  it runs on every start, so it must be safe twice.
+- Something the office plans must never be stored as what actually happened (the plan
+  is its own table; `project_manpower` is still only what the site confirms).
 
 ## 4. The saifsys side
 
-Model on `modules/building_inventory/`:
+- **Reem calls:** reuse `binv_reem()` from `modules/building_inventory/includes/binv_helper.php`
+  with your own base path (its last argument) instead of copying it. Short timeouts.
+  A Reem failure must never undo a saifsys save or break a page: save first, then tell
+  the user "Saved here, but Reem did not get ...".
+- **Pages:** `require_login` + `require_department_access`, `csrf_field()`/`csrf_verify()`,
+  redirect after every POST, `h()` on everything. Dates: force `Asia/Dubai` in the
+  helper and write times from PHP (`date()`), not MySQL `NOW()` (live MySQL is UTC).
+- **Own tables (own-data case):** a migration in `migrations/<module>.sql` that is safe to
+  run twice (`IF NOT EXISTS`, `INSERT IGNORE`, guarded `INSERT ... SELECT`). Live is
+  MariaDB. Any guess seeded from HR (skills from job title...) must match whole words —
+  `LIKE 'AC%'` ticked "Accountant"; use `BINARY ... LIKE 'AC %'` etc. — and say on the page
+  that it was guessed.
+- **Launcher, for a role-tick module** (Recurring Payments, Work Schedule): constant in
+  `includes/module_access.php` (define, `$allModules`, shared-module list, display name,
+  summary label, module route, department route), in `includes/rbac_department.php`
+  (DEPT constant, module constant, Owner/Admin list, display name,
+  `get_module_departments`, dept→module mapping), the checkbox in `settings.php`
+  `$allDepartments`, and the icon in `select-module.php` (Bootstrap Icons 1.11 only).
+  Copy the Recurring Payments lines (`git show 36effa0`).
+- **Launcher, for a Reem-decided module** (Building Inventory): no role tick; a try/catch in
+  `get_user_departments()` that asks Reem (session-cached ten minutes, 4-second wait, any
+  failure = not shown).
+- Never edit `operation/*.php`, the tenant portal, or the old inventory (`inv_*`).
 
-- `includes/<x>_helper.php`: one function that calls Reem (`binv_reem()`): key and
-  employee code in headers, short timeouts, Reem's own error sentence passed on as a
-  `BinvError`. Reuse `binv_helper.php` rather than copying it when the new module
-  can.
-- Pages: `require_login`, then call Reem, then draw. `csrf_field()`/`csrf_verify()`,
-  redirect after every POST, `h()` on everything, own slim layout header/footer.
-- Show what Reem says. If Reem refuses, the page shows Reem's sentence. If Reem is
-  down, the page says so and nothing else breaks.
-- Files and photos stay in Reem; saifsys passes them through a PHP page, never a
-  direct link.
-- Launcher: a constant in `module_access.php` and `rbac_department.php`, the icon in
-  `select-module.php`, and in `get_user_departments()` a try/catch that asks Reem
-  (cached in the session for ten minutes, 4-second wait, any failure = not shown).
-  Not in the role checkbox list in `settings.php`.
-- Never edit `operation/*.php`. Never read or link the old inventory (`inv_*`,
-  `modules/inventory`).
+## 5. The look
 
-## 5. Test both sides on this Mac
+The user likes the Construction dashboard in **Ocean Slate**. Reuse it, don't redraw it:
 
-- **Reem**: start the local Postgres and run its tests — see the memory
-  `reem-local-test-db`. For a schema change, rehearse the upgrade: build a scratch
-  database from `git show HEAD:server/db.js`, add sample rows, start the new
-  `db.js` twice, check where the rows went.
-- **saifsys**: Reem cannot run here, so write a small stand-in server in the
-  scratchpad that answers like the Reem routes, point `REEM_URL` at it, run
-  `php -S 127.0.0.1:8099 -t .`, and drive the pages with curl. Make a session with a
-  script instead of logging in. Most local users are stopped by the attendance
-  check-in pop-up; pick one who is not (an Admin with an inactive employee record)
-  rather than checking anyone in.
-- Test the launcher lines on a scratch copy of the site before applying them.
-- `php -l` every file. Remove test rows, session files and scratch copies; stop the
-  servers.
+- Layout: own `includes/<x>_layout_header.php` / `_footer.php` modelled on
+  `modules/work_schedule/includes/ws_layout_*.php`; body class `co-ui-v2`,
+  `data-co-theme-mode="dark"`; colours from
+  `erp_theme_css_variables(co_theme_template_by_id('ocean_slate'))`; helpers from
+  `modules/construction/includes/ui/co_ui_helpers.php` (`co_ui_page_header`, `co_ui_kpi`,
+  `co_ui_empty`, `co_ui_status_pill`), Lucide icons, Chart.js for charts.
+- **Ship the module's own copy of `construction-ui-v2.css`** (e.g. `assets/ws-ui.css`).
+  Live's shared copy is older and has no sidebar styles: the first live Work Schedule
+  showed plain blue links ("its looks so bad").
+- Dashboard pattern: two KPI rows, Smart Insights (advice with a link), an "at a glance"
+  board of cards, charts, recent list, Quick Actions. Editors: cards that collapse,
+  chips with an initial, a sticky side column on wide screens only.
+- Check 500 px width too (headless Chrome cannot go narrower; a 390 px screenshot is
+  just cropped, not overflowing).
 
-## 6. Hand over
+## 6. Test on this Mac
 
-Short, in this order: what it does now, files to upload to saifsys (new, changed, to
-delete on live), Reem files to deploy, config lines to add by hand on live
-(`REEM_URL`, `REEM_DOOR_KEY`, and `SAIFSYS_DOOR_KEY` in Reem's `.env`), what was not
-tested. Remind him to compare changed saifsys files with the live copies first, to
-deploy Reem before uploading saifsys, and that each person must be linked in Reem
-(People → the person → HR link) or they will see "no account linked".
+- **saifsys:** `php -S 127.0.0.1:8765 -t ~/Sites/saifsys <router.php>` with a scratchpad
+  router that has `/__testlogin?uid=<Admin id>&next=<url>` (sets `$_SESSION['user']`).
+  Drive POSTs with curl (take `_csrf` from the page). Screenshots:
+  `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new
+  --user-data-dir=<fresh dir> --window-size=1440,1800 --screenshot=<png> <login url>` and
+  Read the png. Click-tests: let the router include the page with output buffering and
+  append a script that clicks buttons and writes results to a `data-` attribute, then
+  `--dump-dom` and grep it. Check a non-admin user gets no tile and no page.
+- **Reem:** start local Postgres (memory `reem-local-test-db`), run the touched test files
+  with `node --test`. The full `npm test` has failures that are not yours: compare the
+  failure list against `git stash` (main) before blaming the change.
+- **saifsys ↔ Reem:** Reem cannot run here; a small Node stand-in on `REEM_URL`
+  (127.0.0.1:3001) that checks `X-Saifsys-Key` and answers the routes. Test Reem-down too.
+- `php -l` every file; `node --check` Reem files. Remove test rows and stop the servers.
 
-Say plainly whether a change was to the screen only or to how Reem stores and
-decides things. He asks, and he wants the real change, not a screen that hides the
-old behaviour.
+## 7. Put it live (after he says go / "make live")
+
+1. Branch, commit (attribution line), push, `gh pr create`, `gh pr merge --merge`,
+   `git checkout main && git pull`. Reem: same in `~/Sites/jarvis`; deploy with the
+   `deploy-jarvis` skill only when he asks.
+2. **Compare every changed shared file with live first** (`hosting_files_website-content`
+   with `max_lines: 1` gives `size_bytes`; compare with `git show HEAD:<file> | wc -c`).
+   If live differs, pull the live file and patch that copy instead (it may use CRLF; rebuild
+   it from git, convert, and confirm the size matches before editing). `settings.php`
+   cannot be read through Hostinger — leave it and say so, or ask him.
+3. New tables or columns: put the SQL in `~/Downloads/<name>_live.sql` and
+   `live_hotfix/`, open it for him, he runs it in phpMyAdmin. **Upload code that reads new
+   columns only after he confirms the SQL ran.**
+4. Upload with `hosting_files_generate-upload-url` + curl (POST then PATCH, see memory
+   `hostinger-mcp-plugin`). In zsh, never write `$VAR:path` (`:s`, `:h` are modifiers) —
+   use separate variables. Then read each file's size back from live.
+5. Tell him: what changed, the SQL step, the role tick for whoever uses it, what was not
+   tested on live.
+
+Say plainly whether a change was to the screen only or to how data is stored and
+decided. He wants the real change, not a screen that hides the old behaviour.

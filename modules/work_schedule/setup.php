@@ -26,12 +26,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         if ($action === 'save_places') {
-            $up = $conn->prepare('UPDATE ws_places SET name = ?, area = ?, kind = ?, is_active = ? WHERE id = ?');
+            $up = $conn->prepare('UPDATE ws_places SET name = ?, area = ?, kind = ?, is_active = ?, reem_project_id = ? WHERE id = ?');
             foreach ((array)($_POST['place'] ?? []) as $id => $p) {
                 $name = mb_substr(trim((string)($p['name'] ?? '')), 0, 150);
                 if ($name === '') continue;
                 $kind = in_array($p['kind'] ?? '', $kinds, true) ? $p['kind'] : 'site';
-                $up->execute([$name, mb_substr(trim((string)($p['area'] ?? '')), 0, 150) ?: null, $kind, empty($p['active']) ? 0 : 1, (int)$id]);
+                $reem = (int)($p['reem'] ?? 0);
+                $up->execute([$name, mb_substr(trim((string)($p['area'] ?? '')), 0, 150) ?: null, $kind, empty($p['active']) ? 0 : 1, $reem > 0 ? $reem : null, (int)$id]);
             }
             header('Location: setup.php?ok=places#places');
             exit;
@@ -42,6 +43,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ON DUPLICATE KEY UPDATE home_place_id = VALUES(home_place_id), short_name = VALUES(short_name)');
             $del = $conn->prepare('DELETE FROM ws_workers WHERE employee_id = ?');
             $valid = ws_employees($conn);
+            $allSkills = ws_skills($conn);
+            $conn->beginTransaction();
+            $delSk = $conn->prepare('DELETE FROM ws_worker_skills WHERE employee_id = ?');
+            $insSk = $conn->prepare('INSERT IGNORE INTO ws_worker_skills (employee_id, skill_id) VALUES (?, ?)');
             foreach ((array)($_POST['worker'] ?? []) as $eid => $w) {
                 $eid = (int)$eid;
                 if (!isset($valid[$eid])) continue;
@@ -50,8 +55,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $short = mb_substr(trim((string)($w['short'] ?? '')), 0, 60);
                 if (!$home && $short === '') $del->execute([$eid]);
                 else $up->execute([$eid, $home, $short !== '' ? $short : null]);
+                // Skills: only the active ones are on the form, so keep ticks on inactive skills.
+                $keep = array_filter($valid[$eid]['skills'], fn($sid) => isset($allSkills[$sid]) && !$allSkills[$sid]['is_active']);
+                $delSk->execute([$eid]);
+                foreach (array_unique(array_merge($keep, array_map('intval', (array)($w['skills'] ?? [])))) as $sid) {
+                    if (isset($allSkills[$sid])) $insSk->execute([$eid, $sid]);
+                }
             }
+            $conn->commit();
             header('Location: setup.php?ok=workers#workers');
+            exit;
+        }
+        if ($action === 'add_skill') {
+            $name = mb_substr(trim((string)($_POST['name'] ?? '')), 0, 60);
+            if ($name === '') throw new RuntimeException('Type a skill name.');
+            $st = $conn->prepare('SELECT COUNT(*) FROM ws_skills WHERE name = ?');
+            $st->execute([$name]);
+            if ($st->fetchColumn()) throw new RuntimeException('That skill is already in the list.');
+            $sort = (int)$conn->query('SELECT COALESCE(MAX(sort_order), 0) + 10 FROM ws_skills')->fetchColumn();
+            $conn->prepare('INSERT INTO ws_skills (name, sort_order) VALUES (?, ?)')->execute([$name, $sort]);
+            header('Location: setup.php?ok=skill#skills');
+            exit;
+        }
+        if ($action === 'save_skills') {
+            $up = $conn->prepare('UPDATE ws_skills SET name = ?, is_active = ? WHERE id = ?');
+            foreach ((array)($_POST['skill'] ?? []) as $id => $sk) {
+                $name = mb_substr(trim((string)($sk['name'] ?? '')), 0, 60);
+                if ($name === '') continue;
+                $up->execute([$name, empty($sk['active']) ? 0 : 1, (int)$id]);
+            }
+            header('Location: setup.php?ok=skills#skills');
             exit;
         }
         if ($action === 'save_travel') {
@@ -72,6 +105,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (RuntimeException $e) {
         $error = $e->getMessage();
     } catch (Throwable $e) {
+        if ($conn->inTransaction()) $conn->rollBack();
         error_log('work_schedule setup: ' . $e->getMessage());
         $error = 'Could not save. Try again.';
     }
@@ -80,12 +114,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $places = ws_places($conn);
 $employees = ws_employees($conn);
 $travel = ws_travel_map($conn);
+$skills = ws_skills($conn);
+$activeSkills = array_filter($skills, fn($sk) => $sk['is_active']);
 $homes = array_filter($places, fn($p) => $p['is_active'] && $p['kind'] !== 'site');
 $sites = array_filter($places, fn($p) => $p['is_active'] && $p['kind'] !== 'home');
 $kindLabel = ['site' => 'Work site', 'home' => 'Where staff live', 'both' => 'Both'];
 
+// Reem projects this person may see, for linking a site (the plan is sent there on Save).
+$reemProjects = [];
+$reemNote = '';
+if (!binv_reem_configured()) {
+    $reemNote = 'Reem is not connected (REEM_URL / REEM_DOOR_KEY missing in config.php).';
+} else {
+    try {
+        foreach (ws_reem($conn, 'GET', '', null, 5) as $rp) $reemProjects[(int)$rp['id']] = (string)$rp['name'];
+    } catch (Throwable $e) {
+        $reemNote = 'Reem: ' . $e->getMessage();
+    }
+}
+
 $pageTitle = 'Setup';
-$pageStyles = '.ws-min { width: 76px; } .ws-grid th, .ws-grid td { white-space: nowrap; } .ws-grid th:first-child, .ws-grid td:first-child { position: sticky; left: 0; background: var(--co-bg-card); z-index: 1; }';
+$pageStyles = '.ws-skill { display:inline-block; font-size:.72rem; padding:2px 8px; margin:0 3px 3px 0; border-radius:999px; border:1px solid var(--co-border-strong); color:var(--construction-muted-text); cursor:pointer; user-select:none; } .btn-check:checked + .ws-skill { background:var(--construction-primary); border-color:var(--construction-primary); color:#04201c; font-weight:600; } .ws-skills { min-width:280px; } .ws-min { width: 76px; } .ws-grid th, .ws-grid td { white-space: nowrap; } .ws-grid th:first-child, .ws-grid td:first-child { position: sticky; left: 0; background: var(--co-bg-card); z-index: 1; }';
 require __DIR__ . '/includes/ws_layout_header.php';
 $ok = $_GET['ok'] ?? '';
 ?>
@@ -137,7 +186,7 @@ $ok = $_GET['ok'] ?? '';
 <div class="card card-round mb-4" id="workers">
     <div class="card-header d-flex flex-wrap align-items-center gap-2">
         <div><strong>2. Where staff live</strong>
-            <div class="small text-muted">Short name is what the message shows (e.g. “Jagath”). Empty = HR nickname or first name.</div></div>
+            <div class="small text-muted">Short name is what the message shows (e.g. “Jagath”). Skills: tap to turn on. The first ticks were guessed from the HR job title — please check them.</div></div>
         <input type="search" class="form-control form-control-sm ms-auto" style="max-width:220px" placeholder="Search name" id="wsFind">
     </div>
     <div class="card-body p-0">
@@ -146,13 +195,11 @@ $ok = $_GET['ok'] ?? '';
             <input type="hidden" name="action" value="save_workers">
             <div class="table-responsive">
                 <table class="table table-sm table-hover align-middle mb-0">
-                    <thead><tr><th>Name</th><th>Job</th><th>Company</th><th>Lives at</th><th>Short name</th></tr></thead>
+                    <thead><tr><th>Name</th><th>Lives at</th><th>Short name</th><th>Skills</th></tr></thead>
                     <tbody>
                     <?php foreach ($employees as $e): ?>
                         <tr data-find="<?= h(mb_strtolower($e['full_name'] . ' ' . $e['position_title'])) ?>">
-                            <td class="small"><?= h($e['full_name']) ?></td>
-                            <td class="small text-muted"><?= h($e['position_title']) ?></td>
-                            <td class="small text-muted"><?= h($e['company']) ?></td>
+                            <td class="small"><div class="fw-semibold"><?= h($e['full_name']) ?></div><div class="text-muted" style="font-size:.75rem"><?= h(trim($e['position_title'] . ' · ' . $e['company'], ' ·')) ?></div></td>
                             <td>
                                 <select name="worker[<?= $e['id'] ?>][home]" class="form-select form-select-sm" style="min-width:180px">
                                     <option value="">—</option>
@@ -161,7 +208,13 @@ $ok = $_GET['ok'] ?? '';
                                     <?php endforeach; ?>
                                 </select>
                             </td>
-                            <td><input type="text" maxlength="60" name="worker[<?= $e['id'] ?>][short]" class="form-control form-control-sm" style="min-width:120px" placeholder="<?= h($e['short_name']) ?>" value="<?= h($e['own_short']) ?>"></td>
+                            <td><input type="text" maxlength="60" name="worker[<?= $e['id'] ?>][short]" class="form-control form-control-sm" style="min-width:110px" placeholder="<?= h($e['short_name']) ?>" value="<?= h($e['own_short']) ?>"></td>
+                            <td class="ws-skills">
+                                <?php foreach ($activeSkills as $sk): $cid = 'sk' . $e['id'] . '_' . $sk['id']; ?>
+                                    <input type="checkbox" class="btn-check" id="<?= $cid ?>" name="worker[<?= $e['id'] ?>][skills][]" value="<?= $sk['id'] ?>" <?= in_array($sk['id'], $e['skills'], true) ? 'checked' : '' ?>>
+                                    <label class="ws-skill" for="<?= $cid ?>"><?= h($sk['name']) ?></label>
+                                <?php endforeach; ?>
+                            </td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
@@ -172,17 +225,47 @@ $ok = $_GET['ok'] ?? '';
     </div>
 </div>
 
-<!-- 3. Places -->
+<!-- 3. Skills list -->
+<div class="card card-round mb-4" id="skills">
+    <div class="card-header"><strong>3. Skills list</strong>
+        <div class="small text-muted">Turn a skill off to hide it; ticks on people are kept.</div></div>
+    <div class="card-body">
+        <form method="post" class="mb-3">
+            <?php csrf_field(); ?>
+            <input type="hidden" name="action" value="save_skills">
+            <div class="row g-2">
+                <?php foreach ($skills as $sk): ?>
+                    <div class="col-6 col-md-4 col-lg-3">
+                        <div class="input-group input-group-sm">
+                            <div class="input-group-text"><input type="checkbox" class="form-check-input mt-0" name="skill[<?= $sk['id'] ?>][active]" value="1" <?= $sk['is_active'] ? 'checked' : '' ?> title="In use"></div>
+                            <input type="text" maxlength="60" class="form-control" name="skill[<?= $sk['id'] ?>][name]" value="<?= h($sk['name']) ?>">
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+            <button class="btn btn-primary btn-sm mt-3">Save</button>
+        </form>
+        <form method="post" class="row g-2 align-items-end">
+            <?php csrf_field(); ?>
+            <input type="hidden" name="action" value="add_skill">
+            <div class="col-8 col-md-4"><input type="text" name="name" maxlength="60" class="form-control form-control-sm" placeholder="New skill, e.g. Painting" required></div>
+            <div class="col-4 col-md-2"><button class="btn btn-outline-secondary btn-sm w-100"><i class="bi bi-plus-lg"></i> Add</button></div>
+        </form>
+    </div>
+</div>
+
+<!-- 4. Places -->
 <div class="card card-round mb-4" id="places">
-    <div class="card-header"><strong>3. Sites and homes</strong>
-        <div class="small text-muted">“Both” means people live there and it is also a work site (e.g. Park Place).</div></div>
+    <div class="card-header"><strong>4. Sites and homes</strong>
+        <div class="small text-muted">“Both” means people live there and it is also a work site (e.g. Park Place). A site linked to a Reem project sends the day's plan to Reem on Save, and the dashboard shows planned vs recorded on site.</div>
+        <?php if ($reemNote !== ''): ?><div class="small text-warning mt-1"><?= h($reemNote) ?></div><?php endif; ?></div>
     <div class="card-body">
         <form method="post" class="mb-4">
             <?php csrf_field(); ?>
             <input type="hidden" name="action" value="save_places">
             <div class="table-responsive">
                 <table class="table table-sm align-middle mb-2">
-                    <thead><tr><th>Name</th><th>Area</th><th>Type</th><th class="text-center">In use</th></tr></thead>
+                    <thead><tr><th>Name</th><th>Area</th><th>Type</th><th>Reem project</th><th class="text-center">In use</th></tr></thead>
                     <tbody>
                     <?php foreach ($places as $p): ?>
                         <tr>
@@ -192,6 +275,15 @@ $ok = $_GET['ok'] ?? '';
                                 <select class="form-select form-select-sm" name="place[<?= $p['id'] ?>][kind]">
                                     <?php foreach ($kindLabel as $k => $lbl): ?><option value="<?= $k ?>" <?= $p['kind'] === $k ? 'selected' : '' ?>><?= h($lbl) ?></option><?php endforeach; ?>
                                 </select>
+                            </td>
+                            <td>
+                                <?php if ($reemProjects || $p['reem_project_id']): ?>
+                                    <select class="form-select form-select-sm" name="place[<?= $p['id'] ?>][reem]" <?= $p['kind'] === 'home' ? 'disabled' : '' ?>>
+                                        <option value="">— not linked —</option>
+                                        <?php foreach ($reemProjects as $rid => $rname): ?><option value="<?= $rid ?>" <?= $p['reem_project_id'] === $rid ? 'selected' : '' ?>><?= h($rname) ?></option><?php endforeach; ?>
+                                        <?php if ($p['reem_project_id'] && !isset($reemProjects[$p['reem_project_id']])): ?><option value="<?= (int)$p['reem_project_id'] ?>" selected>Project #<?= (int)$p['reem_project_id'] ?></option><?php endif; ?>
+                                    </select>
+                                <?php else: ?><span class="small text-muted">—</span><?php endif; ?>
                             </td>
                             <td class="text-center"><input type="checkbox" class="form-check-input" name="place[<?= $p['id'] ?>][active]" value="1" <?= $p['is_active'] ? 'checked' : '' ?>></td>
                         </tr>
