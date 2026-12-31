@@ -37,6 +37,8 @@ define('DEPT_OPERATIONS_SUPERVISOR', 'operations_supervisor');
 define('DEPT_BUILDING_INVENTORY', 'building_inventory');
 /** Recurring Payments: the same - never ticked on a role, offered to whoever Reem says keeps a building */
 define('DEPT_RECURRING_PAYMENTS', 'recurring_payments');
+/** Daily Work Schedule: an ordinary role tick (whoever makes the daily labour schedule) */
+define('DEPT_WORK_SCHEDULE', 'work_schedule');
 
 // Module constants (if not already defined)
 if (!defined('MODULE_CLEANING')) {
@@ -71,6 +73,9 @@ if (!defined('MODULE_BUILDING_INVENTORY')) {
 }
 if (!defined('MODULE_RECURRING_PAYMENTS')) {
     define('MODULE_RECURRING_PAYMENTS', 'recurring_payments');
+}
+if (!defined('MODULE_WORK_SCHEDULE')) {
+    define('MODULE_WORK_SCHEDULE', 'work_schedule');
 }
 
 /**
@@ -200,7 +205,8 @@ function get_user_departments(int $userId, ?PDO $conn = null): array {
             MODULE_BARBER => [DEPT_BARBER_POS, DEPT_BARBER_BACKOFFICE],
             MODULE_OPERATIONS => [DEPT_OPERATIONS_SUPERVISOR],
             MODULE_BUILDING_INVENTORY => [DEPT_BUILDING_INVENTORY],
-            MODULE_RECURRING_PAYMENTS => [DEPT_RECURRING_PAYMENTS]
+            MODULE_RECURRING_PAYMENTS => [DEPT_RECURRING_PAYMENTS],
+            MODULE_WORK_SCHEDULE => [DEPT_WORK_SCHEDULE]
         ];
     }
     
@@ -301,7 +307,8 @@ function get_department_display_name(string $department): string {
         DEPT_BARBER_BACKOFFICE => 'Barber shop — Back office',
         DEPT_OPERATIONS_SUPERVISOR => 'Operations',
         DEPT_BUILDING_INVENTORY => 'Items by unit and area',
-        DEPT_RECURRING_PAYMENTS => 'Monthly payments by building'
+        DEPT_RECURRING_PAYMENTS => 'Monthly payments by building',
+        DEPT_WORK_SCHEDULE => 'Who works where, each day'
     ];
     return $names[$department] ?? ucfirst(str_replace('_', ' ', $department));
 }
@@ -351,6 +358,8 @@ function get_module_departments(string $module): array {
         return [DEPT_BUILDING_INVENTORY];
     } elseif ($module === MODULE_RECURRING_PAYMENTS) {
         return [DEPT_RECURRING_PAYMENTS];
+    } elseif ($module === MODULE_WORK_SCHEDULE) {
+        return [DEPT_WORK_SCHEDULE];
     }
     return [];
 }
@@ -500,6 +509,8 @@ function rbac_department_selection_to_structure(array $selectedDeptCodes): array
             $module = MODULE_OPERATIONS;
         } elseif ($deptCode === DEPT_RECURRING_PAYMENTS) {
             $module = MODULE_RECURRING_PAYMENTS;
+        } elseif ($deptCode === DEPT_WORK_SCHEDULE) {
+            $module = MODULE_WORK_SCHEDULE;
         }
         if ($module) {
             if (!isset($departmentsStructure[$module])) {
