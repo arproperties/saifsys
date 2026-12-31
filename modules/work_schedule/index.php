@@ -8,6 +8,7 @@ ws_require_access($conn);
 $places = ws_places($conn);
 $employees = ws_employees($conn);
 $travel = ws_travel_map($conn);
+$skills = ws_skills($conn);
 
 $today = date('Y-m-d');
 $tomorrow = date('Y-m-d', strtotime('+1 day'));
@@ -20,7 +21,7 @@ foreach ([$today => 'Today', $tomorrow => 'Tomorrow'] as $d => $label) {
         'blocks' => $x['blocks'],
         'counts' => ws_day_counts($x['blocks']),
         'drive' => ws_day_drive_minutes($x['blocks'], $employees, $travel),
-        'insights' => $x['day'] ? ws_insights($x['blocks'], $employees, $travel, $places) : [],
+        'insights' => $x['day'] ? ws_insights($x['blocks'], $employees, $travel, $places, $skills) : [],
     ];
 }
 $t = $focus[$today];
@@ -92,7 +93,31 @@ $statusText = function (?array $day): string {
     return $day['status'] === 'sent' ? 'Sent' : 'Draft';
 };
 
+// "At a glance" board: today, or tomorrow when today is empty.
+$boardDate = $t['blocks'] ? $today : ($m['blocks'] ? $tomorrow : $today);
+$boardLabel = $boardDate === $today ? 'Today' : 'Tomorrow';
+$board = $focus[$boardDate]['blocks'];
+$reemDay = ws_reem_day($conn, $boardDate, $places); // planned vs recorded in Reem, linked sites only
+
 $pageTitle = 'Dashboard';
+$pageStyles = '
+.ws-board { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:14px; }
+.ws-site { border:1px solid var(--co-border); border-radius:16px; background:var(--co-bg-card); overflow:hidden; box-shadow:var(--co-shadow); display:flex; flex-direction:column; }
+.ws-site-head { display:flex; align-items:center; gap:10px; padding:12px 14px; background:color-mix(in srgb, var(--construction-primary) 8%, transparent); border-bottom:1px solid var(--co-border); }
+.ws-site-num { width:30px; height:30px; border-radius:9px; display:grid; place-items:center; font-weight:700; background:var(--construction-primary); color:#04201c; flex-shrink:0; }
+.ws-site-name { font-weight:600; color:var(--construction-heading-color); line-height:1.2; }
+.ws-site-meta { font-size:.75rem; color:var(--construction-muted-text); }
+.ws-site-body { padding:10px 14px 14px; font-size:.85rem; }
+.ws-site-line + .ws-site-line { border-top:1px dashed var(--co-border); margin-top:8px; padding-top:8px; }
+.ws-person { display:inline-flex; align-items:center; gap:5px; margin:0 8px 4px 0; }
+.ws-person .av { width:22px; height:22px; border-radius:50%; display:grid; place-items:center; font-size:.68rem; font-weight:700; background:var(--construction-primary); color:#04201c; }
+.ws-person.typed .av { background:#64748b; color:#fff; }
+.ws-person .min { font-size:.68rem; color:var(--construction-success); }
+.ws-person .min.far { color:var(--construction-warning); }
+.ws-tag { font-size:.68rem; padding:1px 7px; border-radius:999px; background:rgba(56,189,248,.14); color:var(--construction-info); margin-left:4px; }
+.ws-task { color:var(--construction-muted-text); }
+.ws-reem { font-size:.72rem; color:var(--construction-muted-text); line-height:1.3; }
+';
 require __DIR__ . '/includes/ws_layout_header.php';
 ?>
 
@@ -140,6 +165,54 @@ require __DIR__ . '/includes/ws_layout_header.php';
     </div>
 </div>
 <?php endif; ?>
+
+<div class="card card-round mb-4">
+    <div class="card-header d-flex align-items-center gap-2">
+        <i data-lucide="layout-grid" style="width:18px;height:18px;color:var(--co-teal)"></i>
+        <strong><?= h($boardLabel) ?> at a glance</strong>
+        <span class="small text-muted ms-1"><?= h(date('l, j M', strtotime($boardDate))) ?></span>
+        <a href="day.php?date=<?= h($boardDate) ?>" class="small ms-auto">Open →</a>
+    </div>
+    <div class="card-body">
+        <?php if (!$board): ?>
+            <?= co_ui_empty('No schedule for today or tomorrow yet.', 'calendar-plus') ?>
+        <?php else: ?>
+        <div class="ws-board">
+            <?php foreach ($board as $i => $b):
+                $n = 0; foreach ($b['lines'] as $l) $n += count($l['workers']); ?>
+            <div class="ws-site">
+                <div class="ws-site-head">
+                    <div class="ws-site-num"><?= $i + 1 ?></div>
+                    <div><div class="ws-site-name"><?= h($b['site_name']) ?></div>
+                        <div class="ws-site-meta"><?= $n ?> <?= $n === 1 ? 'person' : 'people' ?><?= $b['time_text'] !== '' ? ' · ' . h($b['time_text']) : '' ?></div></div>
+                    <?php $rd = $b['place_id'] ? ($reemDay[$b['place_id']] ?? null) : null; if ($rd): ?>
+                        <div class="ms-auto text-end ws-reem" title="From Reem: the plan sent on Save, and what the site confirmed">
+                            <?php if (isset($rd['error'])): ?><span class="text-warning" title="<?= h($rd['error']) ?>">Reem ?</span>
+                            <?php else: ?><div>Plan <strong><?= $rd['planned'] ?? '–' ?></strong></div><div>On site <strong class="<?= $rd['recorded'] === null ? 'text-muted' : ($rd['planned'] !== null && $rd['recorded'] < $rd['planned'] ? 'text-warning' : 'text-success') ?>"><?= $rd['recorded'] ?? 'not sent' ?></strong></div><?php endif; ?>
+                        </div>
+                    <?php endif; ?>
+                </div>
+                <div class="ws-site-body">
+                    <?php if (trim($b['notes']) !== ''): ?><div class="ws-task mb-2"><?= nl2br(h($b['notes'])) ?></div><?php endif; ?>
+                    <?php foreach ($b['lines'] as $l): ?>
+                        <div class="ws-site-line">
+                            <?php foreach ($l['workers'] as $w):
+                                $e = $w['employee_id'] ? ($employees[$w['employee_id']] ?? null) : null;
+                                $min = $e ? ws_minutes($travel, $e['home_place_id'], $b['place_id']) : null; ?>
+                                <span class="ws-person<?= $e ? '' : ' typed' ?>"><span class="av"><?= h(mb_strtoupper(mb_substr($w['name'], 0, 1))) ?></span><?= h($w['name']) ?><?php if ($min !== null): ?> <span class="min<?= $min >= WS_FAR_MINUTES ? ' far' : '' ?>"><?= $min ?>m</span><?php endif; ?></span>
+                            <?php endforeach; ?>
+                            <?php if ($l['task'] !== '' || !empty($l['skill_id'])): ?>
+                                <div class="ws-task"><?= h($l['task']) ?><?php if (!empty($l['skill_id']) && isset($skills[$l['skill_id']])): ?><span class="ws-tag"><?= h($skills[$l['skill_id']]['name']) ?></span><?php endif; ?></div>
+                            <?php endif; ?>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+            <?php endforeach; ?>
+        </div>
+        <?php endif; ?>
+    </div>
+</div>
 
 <div class="row g-3 mb-4">
     <div class="col-12 col-lg-6">

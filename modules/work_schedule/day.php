@@ -11,6 +11,7 @@ $userId = (int)current_user_id();
 $places = ws_places($conn);
 $employees = ws_employees($conn);
 $travel = ws_travel_map($conn);
+$skills = ws_skills($conn);
 $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -19,9 +20,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         if ($action === 'save') {
             $raw = json_decode((string)($_POST['state'] ?? ''), true);
-            $blocks = ws_clean_blocks($raw['blocks'] ?? [], $places, $employees);
+            $blocks = ws_clean_blocks($raw['blocks'] ?? [], $places, $employees, $skills);
             $greeting = mb_substr(trim((string)($raw['greeting'] ?? '')), 0, 255);
             ws_save_day($conn, $date, $greeting, $blocks, $userId);
+            // Linked project sites: the day's plan goes to Reem too. A Reem problem never undoes the save.
+            $problems = ws_send_plans($conn, $date, $blocks, $places, $skills);
+            if ($problems) $_SESSION['ws_reem_problems'] = $problems;
             header('Location: day.php?date=' . urlencode($date) . '&saved=1');
             exit;
         }
@@ -59,7 +63,7 @@ if (!$blocks && !empty($_GET['copy'])) {
     }
 }
 
-$insights = $day && !$copiedFrom ? ws_insights($blocks, $employees, $travel, $places) : [];
+$insights = $day && !$copiedFrom ? ws_insights($blocks, $employees, $travel, $places, $skills) : [];
 $message = $day && !$copiedFrom ? ws_message_text($date, $greeting, $blocks) : '';
 $prevDay = ws_previous_day($conn, $date);
 
@@ -77,7 +81,12 @@ foreach ($employees as $e) {
         'short' => $e['short_name'],
         'label' => $e['full_name'] . ($e['position_title'] !== '' ? ' — ' . $e['position_title'] : ''),
         'home' => $e['home_place_id'],
+        'skills' => $e['skills'],
     ];
+}
+$jsSkills = [];
+foreach ($skills as $sk) {
+    if ($sk['is_active']) $jsSkills[] = ['id' => $sk['id'], 'name' => $sk['name']];
 }
 $homeNames = [];
 foreach ($places as $p) $homeNames[$p['id']] = $p['name'];
@@ -85,19 +94,35 @@ foreach ($places as $p) $homeNames[$p['id']] = $p['name'];
 $ts = strtotime($date);
 $pageTitle = 'Daily schedule';
 $pageStyles = '
-.ws-block { border:1px solid var(--co-border); border-radius:14px; background:var(--co-bg-card); padding:14px; margin-bottom:14px; }
-.ws-block-num { width:30px; height:30px; border-radius:8px; display:grid; place-items:center; font-weight:700; background:color-mix(in srgb, var(--construction-primary) 18%, transparent); color:var(--construction-primary); flex-shrink:0; }
-.ws-line { border-top:1px dashed var(--co-border); padding-top:10px; margin-top:10px; }
-.ws-chip { display:inline-flex; align-items:center; gap:6px; padding:3px 6px 3px 10px; border-radius:999px; background:color-mix(in srgb, var(--construction-primary) 14%, transparent); border:1px solid color-mix(in srgb, var(--construction-primary) 35%, transparent); margin:0 6px 6px 0; font-size:.85rem; }
-.ws-chip.typed { background:rgba(148,163,184,.12); border-color:rgba(148,163,184,.35); }
-.ws-chip .min { font-size:.72rem; padding:1px 6px; border-radius:999px; background:rgba(52,211,153,.15); color:var(--construction-success); }
+.ws-block { border:1px solid var(--co-border); border-radius:16px; background:var(--co-bg-card); margin-bottom:14px; box-shadow:var(--co-shadow); overflow:hidden; }
+.ws-block-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 14px; background:color-mix(in srgb, var(--construction-primary) 7%, transparent); border-bottom:1px solid var(--co-border); }
+.ws-block-body { padding:4px 14px 12px; }
+.ws-block.collapsed .ws-block-body { display:none; }
+.ws-block-num { width:32px; height:32px; border-radius:10px; display:grid; place-items:center; font-weight:700; background:var(--construction-primary); color:#04201c; flex-shrink:0; }
+.ws-block-title { font-weight:600; color:var(--construction-heading-color); font-size:1rem; }
+.ws-block-meta { font-size:.78rem; color:var(--construction-muted-text); }
+.ws-toggle { border:0; background:transparent; color:var(--construction-muted-text); padding:2px 6px; }
+.ws-block.collapsed .ws-toggle i { transform:rotate(-90deg); }
+.ws-toggle i { display:inline-block; transition:transform .15s; }
+.ws-line { border-top:1px dashed var(--co-border); padding-top:12px; margin-top:12px; }
+.ws-line:first-of-type { border-top:0; margin-top:4px; }
+.ws-chip { display:inline-flex; align-items:center; gap:6px; padding:3px 4px 3px 3px; border-radius:999px; background:color-mix(in srgb, var(--construction-primary) 12%, transparent); border:1px solid color-mix(in srgb, var(--construction-primary) 30%, transparent); margin:0 6px 6px 0; font-size:.85rem; }
+.ws-chip .av { width:22px; height:22px; border-radius:50%; display:grid; place-items:center; font-size:.7rem; font-weight:700; background:var(--construction-primary); color:#04201c; }
+.ws-chip.typed .av { background:#64748b; color:#fff; }
+.ws-chip.typed { background:rgba(148,163,184,.10); border-color:rgba(148,163,184,.30); }
+.ws-chip.noskill { border-color:var(--construction-danger); background:rgba(248,113,113,.10); }
+.ws-chip .min { font-size:.7rem; padding:1px 6px; border-radius:999px; background:rgba(52,211,153,.15); color:var(--construction-success); }
 .ws-chip .min.far { background:rgba(251,191,36,.15); color:var(--construction-warning); }
 .ws-chip .min.unknown { background:rgba(148,163,184,.15); color:var(--construction-muted-text); }
-.ws-chip button { border:0; background:transparent; color:inherit; opacity:.6; padding:0 4px; line-height:1; }
+.ws-chip .min.bad { background:rgba(248,113,113,.15); color:var(--construction-danger); }
+.ws-chip button { border:0; background:transparent; color:inherit; opacity:.55; padding:0 6px 0 2px; line-height:1; }
 .ws-chip button:hover { opacity:1; }
-.ws-msg { white-space:pre-wrap; font-family:ui-monospace, Menlo, monospace; font-size:.82rem; background:var(--co-bg-elevated); border:1px solid var(--co-border); border-radius:10px; padding:12px; max-height:520px; overflow:auto; color:var(--construction-body-text); }
-.ws-sticky { position:sticky; top:16px; }
+.ws-chat { background:#0b141a; border-radius:12px; padding:14px; max-height:560px; overflow:auto; border:1px solid var(--co-border); }
+.ws-bubble { background:#005c4b; color:#e9edef; border-radius:10px 0 10px 10px; padding:10px 12px 18px; white-space:pre-wrap; font-size:.84rem; line-height:1.45; position:relative; margin-left:12%; box-shadow:0 1px 1px rgba(0,0,0,.3); }
+.ws-bubble .tick { position:absolute; right:8px; bottom:3px; font-size:.68rem; color:#8fd9c9; }
 .ws-icon-btn { padding:.2rem .45rem; }
+@media (min-width:1200px) { .ws-sticky { position:sticky; top:16px; } }
+@media (max-width:575px) { .ws-block-head select, .ws-block-head input { max-width:100% !important; flex:1 1 100%; } .co-page-actions { width:100%; } }
 ';
 require __DIR__ . '/includes/ws_layout_header.php';
 
@@ -117,6 +142,10 @@ $statusPill = !$day ? co_ui_status_pill('draft', 'Not made yet')
 
 <?php if ($error): ?><?= co_ui_alert(h($error), 'danger') ?><?php endif; ?>
 <?php if (!empty($_GET['saved'])): ?><?= co_ui_alert('Saved. Check the advice, then copy the message.', 'success') ?><?php endif; ?>
+<?php if (!empty($_SESSION['ws_reem_problems'])): ?>
+    <?= co_ui_alert('<strong>Saved here, but Reem did not get the plan:</strong><br>' . implode('<br>', array_map('h', $_SESSION['ws_reem_problems'])), 'warning') ?>
+    <?php unset($_SESSION['ws_reem_problems']); ?>
+<?php endif; ?>
 <?php if (!empty($_GET['sent'])): ?><?= co_ui_alert('Marked as sent.', 'success') ?><?php endif; ?>
 <?php if ($copiedFrom): ?><?= co_ui_alert('Copied from ' . h(date('l, j M', strtotime($copiedFrom))) . '. Change what is different and press <strong>Save</strong>. Nothing is saved yet.', 'warning') ?><?php endif; ?>
 
@@ -128,6 +157,7 @@ $statusPill = !$day ? co_ui_status_pill('draft', 'Not made yet')
                 <?php if (!$blocks && $prevDay && !$copiedFrom): ?>
                     <a href="day.php?date=<?= h($date) ?>&copy=1" class="btn btn-outline-secondary btn-sm"><i class="bi bi-files me-1"></i>Copy <?= h(date('D j M', strtotime($prevDay['work_date']))) ?></a>
                 <?php endif; ?>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="wsCollapseAll">Close all</button>
                 <button type="button" class="btn btn-outline-secondary btn-sm" id="wsAddBlock"><i class="bi bi-plus-lg me-1"></i>Add site</button>
                 <button type="button" class="btn btn-primary btn-sm" id="wsSave"><i class="bi bi-check2 me-1"></i>Save</button>
             </div>
@@ -197,7 +227,7 @@ $statusPill = !$day ? co_ui_status_pill('draft', 'Not made yet')
                         <p class="small text-muted mb-0">Save the schedule to make the message.</p>
                     <?php else: ?>
                         <div id="wsDirtyNote" class="small text-warning mb-2 d-none">You have changes. Save to update the message.</div>
-                        <div class="ws-msg mb-2" id="wsMsg"><?= h($message) ?></div>
+                        <div class="ws-chat mb-2"><div class="ws-bubble" id="wsMsgBox"><span id="wsMsg"><?= h($message) ?></span><span class="tick"><?= $day['status'] === 'sent' ? h(date('g:i a', strtotime($day['sent_at']))) . ' ✓✓' : 'draft' ?></span></div></div>
                         <div class="d-flex flex-wrap gap-2">
                             <button type="button" class="btn btn-primary btn-sm" id="wsCopy"><i class="bi bi-clipboard me-1"></i>Copy</button>
                             <a class="btn btn-success btn-sm" target="_blank" rel="noopener" href="https://wa.me/?text=<?= h(rawurlencode($message)) ?>"><i class="bi bi-whatsapp me-1"></i>Open WhatsApp</a>
@@ -229,6 +259,7 @@ $jsData = [
     'travel' => (object)$travel,
     'homeNames' => (object)$homeNames,
     'far' => WS_FAR_MINUTES,
+    'skills' => $jsSkills,
     'dirty' => (bool)$copiedFrom,
 ];
 $pageScripts = '<script>window.WS_DATA = ' . json_encode($jsData, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';</script>'
