@@ -24,6 +24,7 @@ define('MODULE_OPERATIONS', 'operations');
 define('MODULE_BUILDING_INVENTORY', 'building_inventory');
 define('MODULE_RECURRING_PAYMENTS', 'recurring_payments');
 define('MODULE_WORK_SCHEDULE', 'work_schedule');
+define('MODULE_DOCUMENTS', 'documents');
 
 /**
  * Get user's accessible modules based on departments
@@ -78,7 +79,7 @@ function get_user_modules(PDO $conn, int $userId): array {
     // Don't add empty modules for non-Owner/Admin users
     $roles = current_user_roles($conn);
     if (in_array('Owner', $roles, true) || in_array('Admin', $roles, true)) {
-        $allModules = [MODULE_CLEANING, MODULE_REALESTATE, MODULE_CONSTRUCTION, MODULE_HR, MODULE_FINANCE, MODULE_INVENTORY, MODULE_ARS, MODULE_GROCERY, MODULE_BARBER, MODULE_LEGAL, MODULE_OPERATIONS, MODULE_BUILDING_INVENTORY, MODULE_RECURRING_PAYMENTS, MODULE_WORK_SCHEDULE];
+        $allModules = [MODULE_CLEANING, MODULE_REALESTATE, MODULE_CONSTRUCTION, MODULE_HR, MODULE_FINANCE, MODULE_INVENTORY, MODULE_ARS, MODULE_GROCERY, MODULE_BARBER, MODULE_LEGAL, MODULE_OPERATIONS, MODULE_BUILDING_INVENTORY, MODULE_RECURRING_PAYMENTS, MODULE_WORK_SCHEDULE, MODULE_DOCUMENTS];
         $existingModules = array_column($modules, 'module');
         foreach ($allModules as $module) {
             if (!in_array($module, $existingModules, true)) {
@@ -114,7 +115,7 @@ function get_user_company_modules(PDO $conn, int $userId, int $companyId): array
         $moduleName = $module['module'];
         
         // Shared modules are always available (HR, Finance, Inventory, Legal for RE companies)
-        if ($moduleName === MODULE_HR || $moduleName === MODULE_FINANCE || $moduleName === MODULE_INVENTORY || $moduleName === MODULE_OPERATIONS || $moduleName === MODULE_BUILDING_INVENTORY || $moduleName === MODULE_RECURRING_PAYMENTS || $moduleName === MODULE_WORK_SCHEDULE) {
+        if ($moduleName === MODULE_HR || $moduleName === MODULE_FINANCE || $moduleName === MODULE_INVENTORY || $moduleName === MODULE_OPERATIONS || $moduleName === MODULE_BUILDING_INVENTORY || $moduleName === MODULE_RECURRING_PAYMENTS || $moduleName === MODULE_WORK_SCHEDULE || $moduleName === MODULE_DOCUMENTS) {
             $companyModules[] = $module;
             continue;
         }
@@ -259,7 +260,8 @@ function get_module_display_name(string $module): string {
         MODULE_OPERATIONS => 'Operations',
         MODULE_BUILDING_INVENTORY => 'Building Inventory',
         MODULE_RECURRING_PAYMENTS => 'Recurrent Income',
-        MODULE_WORK_SCHEDULE => 'Daily Work Schedule'
+        MODULE_WORK_SCHEDULE => 'Daily Work Schedule',
+        MODULE_DOCUMENTS => 'Documents'
     ];
     return $names[$module] ?? ucfirst($module);
 }
@@ -285,6 +287,7 @@ function get_module_selector_summary_labels(string $moduleName, array $moduleEnt
         MODULE_BUILDING_INVENTORY => ['Items by unit and area'],
         MODULE_RECURRING_PAYMENTS => ['Monthly payments by building'],
         MODULE_WORK_SCHEDULE => ['Who works where, each day'],
+        MODULE_DOCUMENTS => ['Every document in one place'],
     ];
 
     $departments = $moduleEntry['departments'] ?? [];
@@ -356,7 +359,8 @@ function get_department_route(string $module, string $department): ?string {
         DEPT_OPERATIONS_SUPERVISOR => '/modules/operations/index.php',
         DEPT_BUILDING_INVENTORY => '/modules/building_inventory/index.php',
         DEPT_RECURRING_PAYMENTS => '/modules/recurring_payments/index.php',
-        DEPT_WORK_SCHEDULE => '/modules/work_schedule/index.php'
+        DEPT_WORK_SCHEDULE => '/modules/work_schedule/index.php',
+        DEPT_DOCUMENTS => '/modules/documents/index.php'
     ];
     
     if (isset($deptRoutes[$department])) {
@@ -487,7 +491,8 @@ function get_module_route(string $module, ?int $userId = null): string {
         MODULE_OPERATIONS => '/modules/operations',
         MODULE_BUILDING_INVENTORY => '/modules/building_inventory',
         MODULE_RECURRING_PAYMENTS => '/modules/recurring_payments',
-        MODULE_WORK_SCHEDULE => '/modules/work_schedule'
+        MODULE_WORK_SCHEDULE => '/modules/work_schedule',
+        MODULE_DOCUMENTS => '/modules/documents'
     ];
     
     $route = $routes[$module] ?? '/';
