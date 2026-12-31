@@ -2782,6 +2782,9 @@ require __DIR__ . '/includes/admin/admin_layout_header.php';
         'Daily Work Schedule' => [
             DEPT_WORK_SCHEDULE => 'Daily Work Schedule (labour plan)'
         ],
+        'Documents' => [
+            DEPT_DOCUMENTS => 'Documents (all documents in one place)'
+        ],
         'Shared' => [
             DEPT_HR => 'HR (Shared across modules)'
         ]
