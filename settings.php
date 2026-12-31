@@ -2779,6 +2779,9 @@ require __DIR__ . '/includes/admin/admin_layout_header.php';
         'Recurrent Income (accountants)' => [
             DEPT_RECURRING_PAYMENTS => 'Recurrent Income'
         ],
+        'Daily Work Schedule' => [
+            DEPT_WORK_SCHEDULE => 'Daily Work Schedule (labour plan)'
+        ],
         'Shared' => [
             DEPT_HR => 'HR (Shared across modules)'
         ]
