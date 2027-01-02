@@ -11,10 +11,16 @@ list, kept in one place. Worked examples:
 
 - **Screens only, Reem keeps everything:** Building Inventory (`modules/building_inventory/`,
   Reem `server/inventory.js`).
-- **saifsys keeps its own data, and links to Reem:** Daily Work Schedule
-  (`modules/work_schedule/`, 2026-12-31). Its workers are HR employees, which live in
-  saifsys, so its tables are `ws_*` here; only the project manpower plan goes to Reem
-  (`server/projects.js` `savePlan`/`planOf`).
+- **saifsys keeps its own data, and links to Reem:** Daily Work Schedule. Its workers are
+  HR employees, which live in saifsys, so its tables are `ws_*` here; only the project
+  manpower plan goes to Reem (`server/projects.js` `savePlan`/`planOf`).
+- **Its own small app on a subdomain, opened from the launcher:** the Work Schedule again,
+  since 2027-01-02 (`~/Sites/work-schedule`, schedule.saifholdinggroup.com). The user: "global
+  styling disturb my style ... i want like independent small app". saifsys keeps only the
+  tile: `modules/work_schedule/index.php` checks login + role tick and redirects with a
+  one-minute, one-use signed pass (HMAC, key in the git-ignored `app_link.php`); the app's
+  `sso.php` checks it and starts its own session. Same database, no copy of staff. Offer this
+  shape when a module needs its own look.
 
 He wants short, plain answers, one point at a time, and a plan before any big change.
 
@@ -87,7 +93,13 @@ first, then do them in the order agreed.
 
 ## 5. The look
 
-The user likes the Construction dashboard in **Ocean Slate**. Reuse it, don't redraw it:
+**Newest reference (2027-01-02): the RDC case tracker** (`~/Sites/case-tracker/public/assets/app.css`):
+left menu, glass panels, hero with the core and a priority queue, right-side panels, a
+theme page. "that is my updated ui". For a subdomain app copy that file as `assets/base.css`
+and add your own `assets/app.css`; default theme Ocean. The rest of this section is the
+older in-saifsys way.
+
+The user liked the Construction dashboard in **Ocean Slate**. Reuse it, don't redraw it:
 
 - Layout: own `includes/<x>_layout_header.php` / `_footer.php` modelled on
   `modules/work_schedule/includes/ws_layout_*.php`; body class `co-ui-v2`,
