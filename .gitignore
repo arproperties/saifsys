@@ -105,3 +105,4 @@ google-app-passowrd
 
 # Work Schedule app link (key)
 modules/work_schedule/app_link.php
+modules/documents/app_link.php
