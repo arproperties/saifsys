@@ -268,14 +268,18 @@ if (!function_exists('bsc_base_path')) {
         return array_values(array_unique($m[1]));
     }
 
-    /** Templates this page can print: the Bed Space one, then every active HTML template of the company. */
+    /**
+     * Templates this page can print: the Bed Space one, every active HTML template of the company, and copies
+     * of the Bed Space template (they keep its "Used by Leases > Bed Space Contract" note and stay inactive
+     * so the Tenancy Contract screens do not offer them).
+     */
     function bsc_templates(PDO $conn, int $companyId, ?int $userId): array
     {
         bsc_template($conn, $companyId, $userId); // makes sure the Bed Space row exists
         $stmt = $conn->prepare("
             SELECT id, template_name, template_html FROM re_contract_templates
             WHERE company_id = ? AND template_format = 'html' AND template_html IS NOT NULL AND template_html <> ''
-              AND (is_active = 1 OR template_name = ?)
+              AND (is_active = 1 OR template_name = ? OR description LIKE 'Used by Leases > Bed Space Contract%')
             ORDER BY (template_name = ?) DESC, template_name
         ");
         $stmt->execute([$companyId, BSC_TEMPLATE_NAME, BSC_TEMPLATE_NAME]);
