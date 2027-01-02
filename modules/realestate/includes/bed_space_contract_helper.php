@@ -23,6 +23,20 @@ const BSC_FIELDS = [
     'security_deposit' => 'Security Deposit (AED)',
 ];
 
+/**
+ * Extra fields some templates need (key => [label, placeholders it fills, input type]).
+ * Saved with the agreement in extra_json and shown on the form only when the chosen template uses them.
+ */
+const BSC_EXTRA_FIELDS = [
+    'lease_number' => ['Lease Number', ['LEASE_NUMBER'], 'text'],
+    'premises_number' => ['Premises No (DEWA)', ['PREMISES_NUMBER'], 'text'],
+    'chiller_fees' => ['Chiller Fees (AED)', ['CHILLER_FEES', 'ANNUAL_RENT_WITH_CHILLER'], 'money'],
+    'tenant_phone' => ['Tenant Phone', ['TENANT_PHONE'], 'text'],
+    'tenant_emirates_id' => ['Tenant Emirates ID / Passport', ['TENANT_EMIRATES_ID', 'TENANT_ID_NUMBER'], 'text'],
+    'tenant_email' => ['Tenant Email', ['TENANT_EMAIL'], 'text'],
+    'lease_notes' => ['Notes', ['LEASE_NOTES'], 'textarea'],
+];
+
 if (!function_exists('bsc_base_path')) {
     function bsc_base_path(): string
     {
@@ -91,6 +105,12 @@ if (!function_exists('bsc_base_path')) {
               KEY `idx_lease` (`lease_id`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         ");
+        // A template chosen on the agreement, and the extra fields that template needs.
+        foreach (['template_id' => 'INT(11) DEFAULT NULL', 'extra_json' => 'TEXT DEFAULT NULL'] as $col => $def) {
+            if (!$conn->query("SHOW COLUMNS FROM re_bed_space_contracts LIKE '$col'")->fetchColumn()) {
+                $conn->exec("ALTER TABLE re_bed_space_contracts ADD COLUMN `$col` $def");
+            }
+        }
         $done = true;
     }
 
@@ -241,6 +261,59 @@ if (!function_exists('bsc_base_path')) {
         return $stmt->fetch(PDO::FETCH_ASSOC);
     }
 
+    /** Placeholder names a template uses ({{NAME}}; an _AR copy counts as the same name). */
+    function bsc_template_placeholders(string $html): array
+    {
+        preg_match_all('/\{\{\s*([A-Z0-9_]+?)(?:_AR)?\s*\}\}/', $html, $m);
+        return array_values(array_unique($m[1]));
+    }
+
+    /** Templates this page can print: the Bed Space one, then every active HTML template of the company. */
+    function bsc_templates(PDO $conn, int $companyId, ?int $userId): array
+    {
+        bsc_template($conn, $companyId, $userId); // makes sure the Bed Space row exists
+        $stmt = $conn->prepare("
+            SELECT id, template_name, template_html FROM re_contract_templates
+            WHERE company_id = ? AND template_format = 'html' AND template_html IS NOT NULL AND template_html <> ''
+              AND (is_active = 1 OR template_name = ?)
+            ORDER BY (template_name = ?) DESC, template_name
+        ");
+        $stmt->execute([$companyId, BSC_TEMPLATE_NAME, BSC_TEMPLATE_NAME]);
+        $out = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $out[] = [
+                'id' => (int)$r['id'],
+                'name' => (string)$r['template_name'],
+                'placeholders' => bsc_template_placeholders((string)$r['template_html']),
+            ];
+        }
+        return $out;
+    }
+
+    /** The chosen template row; the Bed Space one when none was chosen or it is not there any more. */
+    function bsc_template_for(PDO $conn, int $companyId, ?int $templateId, ?int $userId): array
+    {
+        if ($templateId) {
+            $stmt = $conn->prepare("SELECT * FROM re_contract_templates WHERE id = ? AND company_id = ? AND template_format = 'html'");
+            $stmt->execute([$templateId, $companyId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($row && trim((string)$row['template_html']) !== '') {
+                return $row;
+            }
+        }
+        return bsc_template($conn, $companyId, $userId);
+    }
+
+    /** The extra field values of an agreement: typed on the form (extra) or saved (extra_json). */
+    function bsc_extra_of(array $data): array
+    {
+        if (isset($data['extra']) && is_array($data['extra'])) {
+            return $data['extra'];
+        }
+        $saved = json_decode((string)($data['extra_json'] ?? ''), true);
+        return is_array($saved) ? $saved : [];
+    }
+
     /** The company name, used as the landlord on a new agreement and in the text header. */
     function bsc_company_name(PDO $conn, int $companyId): string
     {
@@ -255,7 +328,8 @@ if (!function_exists('bsc_base_path')) {
         $stmt = $conn->prepare("
             SELECT l.*,
                    t.first_name, t.last_name, t.company_name AS tenant_company_name,
-                   u.unit_number,
+                   t.phone AS tenant_phone, t.email AS tenant_email, t.id_number AS tenant_id_number,
+                   u.unit_number, u.premises_number,
                    b.name AS building_name, b.plot_number,
                    c.name AS company_name
             FROM re_leases l
@@ -319,6 +393,12 @@ if (!function_exists('bsc_base_path')) {
             'rent' => number_format($annualRent, 2, '.', ''),
             'terms_of_payment' => $installments . ' installments via ' . $paymentMethod,
             'security_deposit' => number_format((float)($lease['security_deposit'] ?? 0), 2, '.', ''),
+            'x_lease_number' => (string)($lease['lease_number'] ?? ''),
+            'x_premises_number' => (string)($lease['premises_number'] ?? ''),
+            'x_tenant_phone' => (string)($lease['tenant_phone'] ?? ''),
+            'x_tenant_email' => (string)($lease['tenant_email'] ?? ''),
+            'x_tenant_emirates_id' => (string)($lease['tenant_id_number'] ?? ''),
+            'x_lease_notes' => (string)($lease['notes'] ?? ''),
         ];
     }
 
@@ -334,9 +414,10 @@ if (!function_exists('bsc_base_path')) {
     {
         bsc_ensure_tables($conn);
         $stmt = $conn->prepare("
-            SELECT c.*, lh.name AS letterhead_name
+            SELECT c.*, lh.name AS letterhead_name, ct.template_name AS template_name
             FROM re_bed_space_contracts c
             LEFT JOIN re_letterheads lh ON lh.id = c.letterhead_id
+            LEFT JOIN re_contract_templates ct ON ct.id = c.template_id
             WHERE c.company_id = ?
             ORDER BY c.id DESC
         ");
@@ -360,6 +441,17 @@ if (!function_exists('bsc_base_path')) {
         }
         $out['lease_id'] = (int)($src['lease_id'] ?? 0) ?: null;
         $out['letterhead_id'] = (int)($src['letterhead_id'] ?? 0) ?: null;
+        $out['template_id'] = (int)($src['template_id'] ?? 0) ?: null;
+        $extra = [];
+        foreach (BSC_EXTRA_FIELDS as $key => $def) {
+            $val = trim((string)($src['x_' . $key] ?? ''));
+            if ($def[2] === 'money') {
+                $val = str_replace(',', '', $val);
+                $val = is_numeric($val) ? number_format((float)$val, 2, '.', '') : '';
+            }
+            $extra[$key] = mb_substr($val, 0, $def[2] === 'textarea' ? 2000 : 255);
+        }
+        $out['extra'] = $extra;
         return $out;
     }
 
@@ -367,7 +459,9 @@ if (!function_exists('bsc_base_path')) {
     function bsc_save_agreement(PDO $conn, int $companyId, ?int $id, array $data, ?int $userId): int
     {
         bsc_ensure_tables($conn);
-        $cols = array_merge(array_keys(BSC_FIELDS), ['lease_id', 'letterhead_id']);
+        $extraSaved = array_filter(bsc_extra_of($data), 'strlen');
+        $data['extra_json'] = $extraSaved ? json_encode($extraSaved, JSON_UNESCAPED_UNICODE) : '';
+        $cols = array_merge(array_keys(BSC_FIELDS), ['lease_id', 'letterhead_id', 'template_id', 'extra_json']);
         $vals = array_map(fn($c) => ($data[$c] ?? '') === '' ? null : $data[$c], $cols);
         if ($id) {
             $existing = bsc_agreement($conn, $companyId, $id);
@@ -420,7 +514,7 @@ if (!function_exists('bsc_base_path')) {
         if ($agreement['status'] !== 'draft') {
             throw new RuntimeException('Only draft agreements can be confirmed.');
         }
-        $template = bsc_template($conn, $companyId, $userId);
+        $template = bsc_template_for($conn, $companyId, (int)($agreement['template_id'] ?? 0) ?: null, $userId);
         $letterhead = bsc_letterhead($conn, $companyId, (int)$agreement['letterhead_id'] ?: null);
         $pdfPath = bsc_generate_pdf(bsc_fill($template['template_html'], $agreement), $letterhead, $companyName, $id);
         $conn->prepare("
@@ -474,7 +568,34 @@ if (!function_exists('bsc_base_path')) {
             '{{TERMS_OF_PAYMENT}}' => $text('terms_of_payment'),
             '{{SECURITY_DEPOSIT}}' => $money('security_deposit'),
         ];
-        return str_replace(array_keys($replacements), array_values($replacements), $html);
+
+        // Fields only some templates have
+        $extra = bsc_extra_of($data);
+        $xt = fn($k) => trim((string)($extra[$k] ?? '')) !== '' ? $e(trim((string)$extra[$k])) : $blank;
+        $chiller = trim((string)($extra['chiller_fees'] ?? ''));
+        $rentRaw = trim((string)($data['rent'] ?? ''));
+        $replacements += [
+            '{{LEASE_NUMBER}}' => $xt('lease_number'),
+            '{{PREMISES_NUMBER}}' => $xt('premises_number'),
+            '{{TENANT_PHONE}}' => $xt('tenant_phone'),
+            '{{TENANT_EMAIL}}' => $xt('tenant_email'),
+            '{{TENANT_EMIRATES_ID}}' => $xt('tenant_emirates_id'),
+            '{{TENANT_ID_NUMBER}}' => $xt('tenant_emirates_id'),
+            '{{CHILLER_FEES}}' => $chiller !== '' ? number_format((float)$chiller, 2) : $blank,
+            '{{ANNUAL_RENT_WITH_CHILLER}}' => $rentRaw !== '' ? number_format((float)$rentRaw + (float)$chiller, 2) : $blank,
+            '{{LEASE_NOTES}}' => trim((string)($extra['lease_notes'] ?? '')) !== '' ? nl2br($e(trim((string)$extra['lease_notes']))) : '',
+            // Signatures and the stamp are signed on the printed contract
+            '{{LANDLORD_SIGNATURE}}' => '',
+            '{{TENANT_SIGNATURE}}' => '',
+            '{{COMPANY_STAMP}}' => '',
+        ];
+        // The Arabic copy of a placeholder gets the same value
+        foreach ($replacements as $key => $value) {
+            $replacements[substr($key, 0, -2) . '_AR}}'] = $value;
+        }
+        $html = str_replace(array_keys($replacements), array_values($replacements), $html);
+        // A placeholder this page has no field for prints as a blank line to fill by hand
+        return preg_replace('/\{\{\s*[A-Z0-9_]+\s*\}\}/', $blank, $html);
     }
 
     /** A letterhead that is a full-page PDF whose file is there. */
