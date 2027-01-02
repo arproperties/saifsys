@@ -398,6 +398,11 @@ function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
                 if (!mod) {
                     return;
                 }
+                // Work Schedule is its own app on its own subdomain: open it in a new tab.
+                if (mod === 'work_schedule') {
+                    window.open('modules/work_schedule/index.php', '_blank');
+                    return;
+                }
                 const cid = resolveCompanyIdForModule(mod);
                 if (!cid) {
                     alert('You do not have a company that can use this module.');
