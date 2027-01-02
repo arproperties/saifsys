@@ -398,9 +398,9 @@ function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
                 if (!mod) {
                     return;
                 }
-                // Work Schedule is its own app on its own subdomain: open it in a new tab.
-                if (mod === 'work_schedule') {
-                    window.open('modules/work_schedule/index.php', '_blank');
+                // Work Schedule and Documents are their own apps on their own subdomains: open them in a new tab.
+                if (mod === 'work_schedule' || mod === 'documents') {
+                    window.open('modules/' + mod + '/index.php', '_blank');
                     return;
                 }
                 const cid = resolveCompanyIdForModule(mod);
