@@ -123,6 +123,18 @@ function ars_unit_month_availability(PDO $conn, int $unitId, int $year, int $mon
     $stmt->execute([$unitId, $lastDay, $firstDay]);
     $bookings = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+    // A guest who moved units is in each unit only for part of the stay.
+    require_once __DIR__ . '/ars_unit_moves.php';
+    $moved = ars_unit_moves_unit_segments($conn, $unitId);
+    if ($moved['ids']) {
+        $bookings = array_values(array_filter($bookings, static fn($b) => empty($moved['ids'][(int)$b['id']])));
+        foreach ($moved['segs'] as $seg) {
+            $seg['check_in'] = $seg['seg_from'];
+            $seg['occupancy_end'] = $seg['seg_to'];
+            $bookings[] = $seg;
+        }
+    }
+
     foreach ($bookings as $b) {
         $occEnd = (string)($b['occupancy_end'] ?? $b['check_out']);
         $bs = max($firstDay, $b['check_in']);

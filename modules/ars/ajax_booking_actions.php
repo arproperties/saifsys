@@ -2002,6 +2002,62 @@ try {
             break;
         }
 
+        case 'change_unit': {
+            // A guest already staying moves to another unit (for example a maintenance
+            // problem). Only the unit changes: money carries no unit, so accounting is
+            // untouched. The old unit is kept as a move row so the calendar shows both.
+            require_once __DIR__ . '/includes/ars_unit_moves.php';
+            $toUnitId = (int)($_POST['to_unit_id'] ?? 0);
+            $moveDate = trim((string)($_POST['move_date'] ?? ''));
+            $moveReason = trim((string)($_POST['reason'] ?? ''));
+
+            // Creating the table ends a transaction, so it is checked before one starts.
+            ars_unit_moves_ensure_table($conn);
+            $conn->beginTransaction();
+            try {
+                $lockStmt = $conn->prepare('SELECT * FROM ars_bookings WHERE id = ? AND company_id = ? FOR UPDATE');
+                $lockStmt->execute([$bookingId, $arsCompanyId]);
+                $booking = $lockStmt->fetch(PDO::FETCH_ASSOC) ?: $booking;
+
+                [$fromUnitId, $toUnitId] = ars_unit_move_apply($conn, $arsCompanyId, $booking, $toUnitId, $moveDate, $moveReason, $userId);
+
+                $noStmt = $conn->prepare('SELECT id, unit_number FROM re_units WHERE id IN (?, ?)');
+                $noStmt->execute([$fromUnitId, $toUnitId]);
+                $unitNos = array_column($noStmt->fetchAll(PDO::FETCH_ASSOC), 'unit_number', 'id');
+                $fromNo = (string)($unitNos[$fromUnitId] ?? $fromUnitId);
+                $toNo = (string)($unitNos[$toUnitId] ?? $toUnitId);
+                $moveLabel = date('j M Y', strtotime($moveDate));
+
+                ars_booking_activity_log($conn, [
+                    'company_id' => $arsCompanyId,
+                    'booking_id' => $bookingId,
+                    'booking_number' => $booking['booking_number'] ?? null,
+                    'event_category' => 'operational',
+                    'event_type' => 'unit_changed',
+                    'title' => 'Moved to another unit',
+                    'description' => 'Unit ' . $fromNo . ' → Unit ' . $toNo . ' from ' . $moveLabel . ' · ' . $moveReason,
+                    'previous_value' => 'Unit ' . $fromNo,
+                    'new_value' => 'Unit ' . $toNo,
+                    'created_by' => $userId,
+                    'source' => 'user',
+                ]);
+                $arsAudit(
+                    'ars.booking.unit_changed',
+                    'Moved booking ' . (string)($booking['booking_number'] ?? ('#' . $bookingId)) . ' from unit ' . $fromNo . ' to unit ' . $toNo . ' on ' . $moveLabel,
+                    ['meta' => ['from_unit_id' => $fromUnitId, 'to_unit_id' => $toUnitId, 'move_date' => $moveDate, 'reason' => $moveReason]]
+                );
+                $conn->commit();
+            } catch (Throwable $e) {
+                if ($conn->inTransaction()) {
+                    $conn->rollBack();
+                }
+                throw $e;
+            }
+
+            echo json_encode(['success' => true, 'from_unit' => $fromNo, 'to_unit' => $toNo]);
+            break;
+        }
+
         case 'list_booking_documents': {
             require_once __DIR__ . '/includes/ars_booking_documents.php';
             $catalog = ars_booking_documents_catalog($conn, $booking);

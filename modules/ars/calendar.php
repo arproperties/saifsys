@@ -22,6 +22,7 @@ require_once __DIR__ . '/includes/ars_early_checkout.php';
 require_once __DIR__ . '/includes/ars_payment_plan.php';
 require_once __DIR__ . '/includes/ars_booking_balance.php';
 require_once __DIR__ . '/includes/ars_calendar_settings.php';
+require_once __DIR__ . '/includes/ars_unit_moves.php';
 require_once __DIR__ . '/includes/ars_calendar_info.php';
 require_once __DIR__ . '/includes/ars_permissions.php';
 require_once __DIR__ . '/includes/ars_unit_tags.php';
@@ -111,6 +112,12 @@ $calRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 // saved column). On a monthly plan only months whose date has come are due, so
 // the bar goes red for money due now, not for months still to come.
 $calRows = ars_booking_rows_apply_balances($conn, $arsCompanyId, $calRows, true);
+// A guest who moved units shows in each unit for the days he was there.
+$unitNoForMoves = [];
+foreach ($units as $uMv) {
+    $unitNoForMoves[(int)$uMv['id']] = (string)($uMv['unit_number'] ?? '');
+}
+$calRows = ars_unit_moves_expand($calRows, ars_unit_moves_for_bookings($conn, $arsCompanyId, array_column($calRows, 'id')), $unitNoForMoves);
 foreach ($calRows as $bk) {
     $bookingsByUnit[(int)$bk['unit_id']][] = $bk;
 }
@@ -199,8 +206,9 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
 
         // Half-day track maths: day d owns tracks (2d-1, 2d), so its midday is
         // grid line 2d. A stay therefore runs from line 2*checkIn to 2*checkOut.
-        $rawStart = $columnOf($checkIn);
-        $rawEnd = $columnOf($occEnd);
+        // A moved stay draws only the part that is in this unit.
+        $rawStart = $columnOf((string)($bk['seg_from'] ?? $checkIn));
+        $rawEnd = $columnOf((string)($bk['seg_to'] ?? $occEnd));
         $openStart = $rawStart < 1;
         $openEnd = $rawEnd > $daysInMonth;
         $lineStart = $openStart ? 1 : 2 * $rawStart;
@@ -234,7 +242,7 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
         // A booked guest shows green for the part that is paid too (money received, or a day set by hand).
         $splitBooked = $activeStay0 && $style['class'] !== 'abnb-bar--inhouse'
             && ($paidUntilSet !== null || (float)($bk['paid_amount'] ?? 0) > 0.009);
-        if (($owesStay || $paidUntilSet !== null) && ($style['class'] === 'abnb-bar--inhouse' || $splitBooked)) {
+        if (empty($bk['seg_old']) && ($owesStay || $paidUntilSet !== null) && ($style['class'] === 'abnb-bar--inhouse' || $splitBooked)) {
             // In-house and still owing: green up to the first unpaid month,
             // solid red over months whose date has passed, striped red over
             // months still to come. Without a plan the whole balance is due
@@ -373,6 +381,9 @@ $buildBars = static function (array $bookings) use ($columnOf, $statusStyle, $da
                 . date('j M', strtotime($checkIn)) . ' → ' . date('j M', strtotime($occEnd))
                 . ' · ' . $nights . ' night' . ($nights === 1 ? '' : 's')
                 . ' · ' . $stayTypeLabels[$stayType];
+        }
+        if (!empty($bk['moved_note'])) {
+            $tipLines[] = (string)$bk['moved_note'];
         }
         if ($showHover('rent') && (float)($bk['display_rate'] ?? 0) > 0) {
             $rateNames = ['monthly' => 'Monthly rent', 'weekly' => 'Weekly rate', 'nightly' => 'Nightly rate'];
