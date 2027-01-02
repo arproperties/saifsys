@@ -12,6 +12,7 @@ require_once __DIR__ . '/includes/ars_activity.php';
 require_once __DIR__ . '/includes/ars_early_checkout.php';
 require_once __DIR__ . '/includes/ars_payment_plan.php';
 require_once __DIR__ . '/includes/ars_calendar_settings.php';
+require_once __DIR__ . '/includes/ars_unit_moves.php';
 require_once __DIR__ . '/includes/ars_booking_balance.php';
 require_once __DIR__ . '/includes/ars_permissions.php';
 require_once __DIR__ . '/includes/ars_booking_status.php';
@@ -947,7 +948,20 @@ document.addEventListener('DOMContentLoaded', function () {
                     <div class="col-6 col-md-4"><strong class="text-muted d-block small">Guest</strong><a href="guest_view.php?id=<?= $booking['guest_id'] ?>" class="text-decoration-none fw-semibold"><?= h($booking['first_name'] . ' ' . $booking['last_name']) ?></a></div>
                     <div class="col-6 col-md-4"><strong class="text-muted d-block small">Phone</strong><?= h($booking['guest_phone'] ?: '—') ?></div>
                     <div class="col-6 col-md-4"><strong class="text-muted d-block small">Email</strong><?= h($booking['guest_email'] ?: '—') ?></div>
-                    <div class="col-6 col-md-4"><strong class="text-muted d-block small">Unit</strong><a href="unit_profile.php?id=<?= (int)$booking['unit_id'] ?>" class="text-decoration-none fw-semibold"><?= h($booking['unit_number']) ?></a> — <?= h($booking['building_name']) ?></div>
+                    <div class="col-6 col-md-4"><strong class="text-muted d-block small">Unit</strong><a href="unit_profile.php?id=<?= (int)$booking['unit_id'] ?>" class="text-decoration-none fw-semibold"><?= h($booking['unit_number']) ?></a> — <?= h($booking['building_name']) ?>
+                        <?php
+                        $bvMoves = ars_unit_moves_for_bookings($conn, $arsCompanyId, [(int)$booking['id']])[(int)$booking['id']] ?? [];
+                        $bvUnitNames = [];
+                        if ($bvMoves) {
+                            foreach (ars_fetch_short_term_units($conn, $arsCompanyId) as $bvU) { $bvUnitNames[(int)$bvU['id']] = (string)$bvU['unit_number']; }
+                        }
+                        foreach ($bvMoves as $bvM): ?>
+                        <div class="small text-muted" title="<?= h($bvM['reason']) ?>">Moved from unit <?= h($bvUnitNames[(int)$bvM['from_unit_id']] ?? (string)$bvM['from_unit_id']) ?> on <?= h(date('j M Y', strtotime((string)$bvM['move_date']))) ?> · <?= h($bvM['reason']) ?></div>
+                        <?php endforeach; ?>
+                        <?php if (ars_user_has_core($conn) && in_array(strtolower((string)$booking['status']), ['confirmed', 'checked_in', 'checked-in'], true)): ?>
+                        <div><button type="button" class="btn btn-link btn-sm p-0" data-bs-toggle="modal" data-bs-target="#changeUnitModal"><i class="bi bi-arrow-left-right me-1"></i>Change unit</button></div>
+                        <?php endif; ?>
+                    </div>
                     <div class="col-6 col-md-4"><strong class="text-muted d-block small">Check-in</strong><?= h($booking['check_in']) ?><?php if ($booking['status'] === 'pending' && !$finLocked): ?> <button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-bs-toggle="modal" data-bs-target="#editStayDatesModal">Edit</button><?php endif; ?></div>
                     <div class="col-6 col-md-4">
                       <strong class="text-muted d-block small">Check-out (planned)</strong>
@@ -2792,6 +2806,85 @@ echo $arsWsLifecycleHtml;
 </div>
 </div>
 
+<?php if (ars_user_has_core($conn) && in_array(strtolower((string)$booking['status']), ['confirmed', 'checked_in', 'checked-in'], true)):
+    $cuOccEnd = substr((string)($booking['actual_check_out'] ?: $booking['check_out']), 0, 10);
+    $cuMin = substr((string)$booking['check_in'], 0, 10);
+    // A later move has to come after the one before it.
+    if (!empty($bvMoves)) {
+        $cuMin = max($cuMin, date('Y-m-d', strtotime(substr((string)end($bvMoves)['move_date'], 0, 10) . ' +1 day')));
+    }
+    $cuMax = date('Y-m-d', strtotime($cuOccEnd . ' -1 day'));
+    $cuDefault = max($cuMin, min(date('Y-m-d'), $cuMax));
+?>
+<div class="modal fade" id="changeUnitModal" tabindex="-1" aria-labelledby="changeUnitModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="changeUnitModalLabel"><i class="bi bi-arrow-left-right me-2"></i>Change unit</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="small text-muted mb-3">For a guest who moved to another unit during the stay, for example because of a maintenance problem. Payments and invoices stay as they are. The calendar shows the guest in unit <?= h($booking['unit_number']) ?> up to the move date and in the new unit from it.</p>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold small" for="cuUnit">New unit</label>
+                    <select class="form-select" id="cuUnit">
+                        <option value="">Choose a unit</option>
+                        <?php foreach (ars_fetch_short_term_units($conn, $arsCompanyId) as $cuU): if ((int)$cuU['id'] === (int)$booking['unit_id']) { continue; } ?>
+                        <option value="<?= (int)$cuU['id'] ?>"><?= h($cuU['unit_number']) ?><?= !empty($cuU['building_name']) ? ' · ' . h($cuU['building_name']) : '' ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold small" for="cuDate">Moved on <span class="text-muted fw-normal">(first night in the new unit)</span></label>
+                    <input type="date" class="form-control" id="cuDate" value="<?= h($cuDefault) ?>" min="<?= h($cuMin) ?>" max="<?= h($cuMax) ?>">
+                </div>
+                <div class="mb-2">
+                    <label class="form-label fw-semibold small" for="cuReason">Reason <span class="text-danger">*</span></label>
+                    <input type="text" class="form-control" id="cuReason" maxlength="500" placeholder="For example: AC problem in the first unit">
+                </div>
+                <div class="small text-muted">The new unit must be free from the move date to the end of the stay. Door codes, keys, housekeeping and a contract for the new unit are handled separately.</div>
+                <div class="small text-danger mt-2" id="cuMsg" aria-live="polite"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-ars" id="cuSave">Move guest</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    var btn = document.getElementById('cuSave');
+    if (!btn) return;
+    btn.addEventListener('click', function () {
+        var msg = document.getElementById('cuMsg');
+        var unit = document.getElementById('cuUnit').value;
+        var date = document.getElementById('cuDate').value;
+        var reason = document.getElementById('cuReason').value.trim();
+        if (!unit) { msg.textContent = 'Choose the new unit.'; return; }
+        if (!date) { msg.textContent = 'Pick the date the guest moved.'; return; }
+        if (!reason) { msg.textContent = 'Enter the reason for the move.'; return; }
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        var fd = new FormData();
+        fd.append('_csrf', window.ARS_CSRF || (meta ? meta.content : ''));
+        fd.append('action', 'change_unit');
+        fd.append('booking_id', <?= (int)$booking['id'] ?>);
+        fd.append('to_unit_id', unit);
+        fd.append('move_date', date);
+        fd.append('reason', reason);
+        btn.disabled = true; msg.textContent = 'Moving...';
+        fetch('ajax_booking_actions.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d.success) { window.location.reload(); return; }
+                msg.textContent = d.error || 'Could not change the unit.';
+                btn.disabled = false;
+            })
+            .catch(function () { msg.textContent = 'Could not change the unit.'; btn.disabled = false; });
+    });
+})();
+</script>
+<?php endif; ?>
 <!-- Edit Stay Dates Modal (pending + unlocked only) -->
 <?php if ($booking['status'] === 'pending' && !$finLocked): ?>
 <div class="modal fade" id="editStayDatesModal" tabindex="-1" aria-labelledby="editStayDatesModalLabel" aria-hidden="true">

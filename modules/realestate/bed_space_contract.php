@@ -51,7 +51,7 @@ if ($action === 'preview') {
     $data = !empty($_GET['view_id'])
         ? (bsc_agreement($conn, $currentCompanyId, (int)$_GET['view_id']) ?: bsc_input([]))
         : bsc_input($_GET);
-    $template = bsc_template($conn, $currentCompanyId, $userId);
+    $template = bsc_template_for($conn, $currentCompanyId, (int)($data['template_id'] ?? 0) ?: null, $userId);
     $letterhead = bsc_letterhead($conn, $currentCompanyId, (int)($data['letterhead_id'] ?? 0) ?: null);
     $pdfUrl = 'bed_space_contract.php?action=lh_pdf&lh_id=' . (int)$letterhead['id'] . '&v=' . urlencode((string)($letterhead['updated_at'] ?? ''));
     echo bsc_preview_html(bsc_fill($template['template_html'], $data), $letterhead, $companyName, $pdfUrl);
@@ -90,8 +90,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         if ($action === 'save' || $action === 'confirm') {
             $data = bsc_input($_POST);
-            if ($data['tenant_name'] === '' || $data['bed_space_no'] === '') {
-                throw new RuntimeException('Tenant Name and Bed Space Number are required.');
+            $chosenTpl = bsc_template_for($conn, $currentCompanyId, (int)($data['template_id'] ?? 0) ?: null, $userId);
+            $needsBed = in_array('BED_SPACE_NO', bsc_template_placeholders((string)$chosenTpl['template_html']), true);
+            if ($data['tenant_name'] === '' || ($needsBed && $data['bed_space_no'] === '')) {
+                throw new RuntimeException($needsBed ? 'Tenant Name and Bed Space Number are required.' : 'Tenant Name is required.');
             }
             $savedId = bsc_save_agreement($conn, $currentCompanyId, $editId, $data, $userId);
             $msg = 'Draft saved.';
@@ -156,7 +158,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['save', 'confirm
     $form['landlord_name'] = $companyName;
     $form['lease_id'] = null;
     $form['letterhead_id'] = null;
+    $form['template_id'] = null;
+    $form['extra'] = [];
 }
+$bscTemplates = bsc_templates($conn, $currentCompanyId, $userId);
+$bscTemplateId = (int)($form['template_id'] ?? 0) ?: (int)($bscTemplates[0]['id'] ?? 0);
+$bscExtra = bsc_extra_of($form);
 $letterheads = bsc_letterheads($conn, $currentCompanyId, true);
 $selectedLetterhead = bsc_letterhead($conn, $currentCompanyId, (int)($form['letterhead_id'] ?? 0) ?: null);
 $agreements = bsc_agreements($conn, $currentCompanyId);
@@ -217,6 +224,15 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                                 <input type="hidden" name="id" value="<?= (int)$editId ?>">
                             <?php endif; ?>
 
+                            <div class="mb-3">
+                                <label class="form-label small mb-1">Template</label>
+                                <select name="template_id" id="templateSelect" class="form-select form-select-sm bsc-field">
+                                    <?php foreach ($bscTemplates as $tpl): ?>
+                                        <option value="<?= (int)$tpl['id'] ?>" data-ph="<?= h(implode(',', $tpl['placeholders'])) ?>" <?= (int)$tpl['id'] === $bscTemplateId ? 'selected' : '' ?>><?= h($tpl['name']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+
                             <div class="mb-3 p-2 rounded" style="background:#f4f6fa;">
                                 <label class="form-label small mb-1">Fill from lease <span class="text-muted">(optional - you can still edit every field)</span></label>
                                 <input type="text" id="leaseFilter" class="form-control form-control-sm mb-1" placeholder="Type to filter: tenant, unit, lease no.">
@@ -233,7 +249,7 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                             </div>
 
                             <div class="row g-2">
-                                <div class="col-6">
+                                <div class="col-6" data-ph="PLOT_NO">
                                     <label class="form-label small mb-1">Plot No</label>
                                     <input type="text" name="plot_no" class="form-control form-control-sm bsc-field" maxlength="100" value="<?= fv($form, 'plot_no') ?>">
                                 </div>
@@ -249,38 +265,48 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                                     <label class="form-label small mb-1">Tenant Name *</label>
                                     <input type="text" name="tenant_name" class="form-control form-control-sm bsc-field" maxlength="255" required value="<?= fv($form, 'tenant_name') ?>">
                                 </div>
-                                <div class="col-12">
+                                <div class="col-12" data-ph="PROPERTY_NAME">
                                     <label class="form-label small mb-1">Subject of Tenancy</label>
                                     <input type="text" name="subject_of_tenancy" class="form-control form-control-sm bsc-field" maxlength="255" value="<?= fv($form, 'subject_of_tenancy') ?>">
                                 </div>
-                                <div class="col-6">
+                                <div class="col-6" data-ph="START_DATE">
                                     <label class="form-label small mb-1">Period: From</label>
                                     <input type="date" name="start_date" class="form-control form-control-sm bsc-field" value="<?= fv($form, 'start_date') ?>">
                                 </div>
-                                <div class="col-6">
+                                <div class="col-6" data-ph="END_DATE">
                                     <label class="form-label small mb-1">Period: To</label>
                                     <input type="date" name="end_date" class="form-control form-control-sm bsc-field" value="<?= fv($form, 'end_date') ?>">
                                 </div>
-                                <div class="col-6">
+                                <div class="col-6" data-ph="UNIT_NO">
                                     <label class="form-label small mb-1">Unit No</label>
                                     <input type="text" name="unit_no" class="form-control form-control-sm bsc-field" maxlength="100" value="<?= fv($form, 'unit_no') ?>">
                                 </div>
-                                <div class="col-6">
+                                <div class="col-6" data-ph="BED_SPACE_NO">
                                     <label class="form-label small mb-1">Bed Space Number *</label>
                                     <input type="text" name="bed_space_no" class="form-control form-control-sm bsc-field" maxlength="50" required value="<?= fv($form, 'bed_space_no') ?>">
                                 </div>
-                                <div class="col-6">
+                                <div class="col-6" data-ph="ANNUAL_RENT">
                                     <label class="form-label small mb-1">Rent (AED)</label>
                                     <input type="number" step="0.01" min="0" name="rent" class="form-control form-control-sm bsc-field" value="<?= fv($form, 'rent') ?>">
                                 </div>
-                                <div class="col-6">
+                                <div class="col-6" data-ph="SECURITY_DEPOSIT">
                                     <label class="form-label small mb-1">Security Deposit (AED)</label>
                                     <input type="number" step="0.01" min="0" name="security_deposit" class="form-control form-control-sm bsc-field" value="<?= fv($form, 'security_deposit') ?>">
                                 </div>
-                                <div class="col-12">
+                                <div class="col-12" data-ph="TERMS_OF_PAYMENT">
                                     <label class="form-label small mb-1">Terms of Payment</label>
                                     <input type="text" name="terms_of_payment" class="form-control form-control-sm bsc-field" maxlength="255" value="<?= fv($form, 'terms_of_payment') ?>" placeholder="e.g. 12 installments via Cheque">
                                 </div>
+                                <?php foreach (BSC_EXTRA_FIELDS as $xKey => $xDef): ?>
+                                <div class="<?= $xDef[2] === 'textarea' ? 'col-12' : 'col-6' ?>" data-ph="<?= h(implode(',', $xDef[1])) ?>">
+                                    <label class="form-label small mb-1"><?= h($xDef[0]) ?></label>
+                                    <?php if ($xDef[2] === 'textarea'): ?>
+                                        <textarea name="x_<?= h($xKey) ?>" rows="2" maxlength="2000" class="form-control form-control-sm bsc-field"><?= h($bscExtra[$xKey] ?? '') ?></textarea>
+                                    <?php else: ?>
+                                        <input type="<?= $xDef[2] === 'money' ? 'number' : 'text' ?>"<?= $xDef[2] === 'money' ? ' step="0.01" min="0"' : ' maxlength="255"' ?> name="x_<?= h($xKey) ?>" class="form-control form-control-sm bsc-field" value="<?= h($bscExtra[$xKey] ?? '') ?>">
+                                    <?php endif; ?>
+                                </div>
+                                <?php endforeach; ?>
                                 <div class="col-12">
                                     <label class="form-label small mb-1">Letterhead</label>
                                     <div class="input-group input-group-sm">
@@ -330,6 +356,7 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                             <tr>
                                 <th>#</th>
                                 <th>Tenant</th>
+                                <th>Template</th>
                                 <th>Unit / Bed</th>
                                 <th>Period</th>
                                 <th>Letterhead</th>
@@ -339,13 +366,14 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                         </thead>
                         <tbody>
                             <?php if (empty($agreements)): ?>
-                                <tr><td colspan="7" class="text-center text-muted">No agreements yet.</td></tr>
+                                <tr><td colspan="8" class="text-center text-muted">No agreements yet.</td></tr>
                             <?php endif; ?>
                             <?php foreach ($agreements as $a): ?>
                                 <tr class="<?= (int)$a['id'] === (int)$editId ? 'table-primary' : '' ?>">
                                     <td><?= (int)$a['id'] ?></td>
                                     <td><?= h($a['tenant_name']) ?></td>
-                                    <td><?= h($a['unit_no']) ?> / <?= h($a['bed_space_no']) ?></td>
+                                    <td><?= h($a['template_name'] ?? 'Bed Space Rental Agreement') ?></td>
+                                    <td><?= h($a['unit_no']) ?><?= (string)$a['bed_space_no'] !== '' ? ' / ' . h($a['bed_space_no']) : '' ?></td>
                                     <td><?= $a['start_date'] ? h(date('d/m/Y', strtotime($a['start_date']))) : '' ?> - <?= $a['end_date'] ? h(date('d/m/Y', strtotime($a['end_date']))) : '' ?></td>
                                     <td><?= h($a['letterhead_name'] ?? '-') ?></td>
                                     <td>
@@ -580,6 +608,20 @@ require_once __DIR__ . '/includes/re_layout_header.php';
                     params.set('action', 'preview');
                     frame.src = 'bed_space_contract.php?' + params.toString();
                 }
+                // Show only the fields the chosen template prints
+                var tplSel = document.getElementById('templateSelect');
+                function applyTemplate() {
+                    var opt = tplSel.options[tplSel.selectedIndex];
+                    var used = ((opt && opt.getAttribute('data-ph')) || '').split(',');
+                    form.querySelectorAll('div[data-ph]').forEach(function (g) {
+                        var on = g.getAttribute('data-ph').split(',').some(function (p) { return used.indexOf(p) !== -1; });
+                        g.classList.toggle('d-none', !on);
+                        g.querySelectorAll('input, textarea, select').forEach(function (i) { i.disabled = !on; });
+                    });
+                }
+                tplSel.addEventListener('change', applyTemplate);
+                applyTemplate();
+
                 var timer;
                 form.querySelectorAll('.bsc-field').forEach(function (el) {
                     el.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(refreshPreview, 400); });
