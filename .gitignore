@@ -102,3 +102,6 @@ agent-prompt.md
 # Airbnb sample emails (guest personal data)
 docs/airbnb_samples/
 google-app-passowrd
+
+# Work Schedule app link (key)
+modules/work_schedule/app_link.php
